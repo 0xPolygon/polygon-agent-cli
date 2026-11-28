@@ -30,8 +30,7 @@ export function vgs(env: Env): Vgs | null {
   return new Vgs({
     vaultId: env.VGS_VAULT_ID,
     clientId: env.VGS_CLIENT_ID,
-    clientSecret: env.VGS_CLIENT_SECRET,
-    environment: env.VGS_ENVIRONMENT === 'live' ? 'live' : 'sandbox'
+    clientSecret: env.VGS_CLIENT_SECRET
   });
 }
 

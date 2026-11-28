@@ -151,15 +151,61 @@ describe('createRevealSession', () => {
     expect(err).toBeInstanceOf(VgsError);
     expect(err).toMatchObject({ status: 400, code: 'never_host' });
     expect((err as Error).message).not.toContain('tok_sandbox_pan');
+    expect((err as Error).message).not.toContain('Host not allowed');
   });
 
-  it('treats a session without its proxy as a failure', async () => {
-    const { vgs } = fakeVgs([
-      { status: 201, body: { data: { id: 'RS1', attributes: { cards: [] } } } }
-    ]);
-    await expect(
-      vgs.createRevealSession({ cards: [CARD], allowedHosts: ['api.stripe.com'] })
-    ).rejects.toMatchObject({ code: 'unexpected_response' });
+  it('ends a session it cannot use: no proxy, a missing card, or a card without its number', async () => {
+    const proxy = CREATED.data.attributes.proxy;
+    for (const attributes of [
+      { cards: [] },
+      { cards: [], proxy },
+      { cards: [{ label: 'checkout' }], proxy }
+    ]) {
+      const { vgs, api } = fakeVgs([
+        { status: 201, body: { data: { id: 'RS1', attributes } } },
+        { status: 204 }
+      ]);
+      await expect(
+        vgs.createRevealSession({ cards: [CARD], allowedHosts: ['api.stripe.com'] })
+      ).rejects.toMatchObject({ code: 'unexpected_response' });
+      expect(api().map((c) => c.method + ' ' + c.url)).toEqual([
+        'POST https://sandbox.vgsapi.com/reveal-sessions',
+        'DELETE https://sandbox.vgsapi.com/reveal-sessions/RS1'
+      ]);
+    }
+  });
+
+  it('accepts a session without a PAC link', async () => {
+    const { pac_url: _, ...proxy } = CREATED.data.attributes.proxy;
+    const body = { data: { ...CREATED.data, attributes: { ...CREATED.data.attributes, proxy } } };
+    const { vgs } = fakeVgs([{ status: 201, body }]);
+    const s = await vgs.createRevealSession({ cards: [CARD], allowedHosts: ['api.stripe.com'] });
+    expect(s.proxy).toEqual({ url: PROXY_URL, caBundle: '-----BEGIN CERTIFICATE-----' });
+  });
+
+  it('checks the other limits before calling VGS', async () => {
+    const { vgs, api } = fakeVgs([]);
+    const create = (over: object) =>
+      vgs.createRevealSession({ cards: [CARD], allowedHosts: ['api.stripe.com'], ...over });
+    await expect(create({ allowedHosts: [] })).rejects.toMatchObject({ code: 'missing_hosts' });
+    await expect(create({ cards: [] })).rejects.toMatchObject({ code: 'missing_aliases' });
+    await expect(create({ cards: [{ ...CARD, label: 'Checkout' }] })).rejects.toMatchObject({
+      code: 'invalid_card_label'
+    });
+    const cards = Array.from({ length: 7 }, (_, i) => ({
+      label: `c${i}`,
+      number: CARD.number,
+      cvc: CARD.cvc,
+      expiry: { alias: 'exp' }
+    }));
+    await expect(create({ cards })).rejects.toMatchObject({ code: 'too_many_aliases' });
+    await expect(create({ context: { CheckoutId: 'x' } })).rejects.toMatchObject({
+      code: 'invalid_context'
+    });
+    await expect(create({ context: { note: 'x'.repeat(513) } })).rejects.toMatchObject({
+      code: 'invalid_context'
+    });
+    expect(api()).toHaveLength(0);
   });
 });
 
@@ -259,6 +305,11 @@ describe('reading and revoking', () => {
       caBundle: 'PEM'
     });
     expect(api()[0]!.url).toBe('https://sandbox.vgsapi.com/reveal-sessions/proxy-ca');
+  });
+
+  it('fails when VGS returns no CA bundle', async () => {
+    const { vgs } = fakeVgs([{ status: 200, body: { data: { attributes: { host: 'h' } } } }]);
+    await expect(vgs.proxyCa()).rejects.toMatchObject({ code: 'unexpected_response' });
   });
 
   it('uses the live API when asked', async () => {

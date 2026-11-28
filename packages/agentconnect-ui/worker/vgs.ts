@@ -67,7 +67,8 @@ export interface RevealSession {
   state: RevealSessionState;
   expiresAt: string;
   cards: { label?: string; number: string; cvc?: string; expiry?: string; holder?: string }[];
-  proxy: { url: string; caBundle: string; pacUrl: string };
+  // No PAC link if the tenant doesn't serve one: we route by allowed host ourselves.
+  proxy: { url: string; caBundle: string; pacUrl?: string };
 }
 
 /** A later read of a session: never any secrets. */
@@ -106,12 +107,31 @@ export function loggable(s: RevealSession): { id: string; state: string; expires
   return { id: s.id, state: s.state, expiresAt: s.expiresAt };
 }
 
+// Public host names only (at least one dot): payment hosts never are single labels.
 const HOST = /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+const LABEL = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const CONTEXT_KEY = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Context as the API takes it: at most 32 keys, 512 characters a value, 4096 in all. */
+export function checkContext(context: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(context);
+  if (
+    entries.length > 32 ||
+    entries.some(([k, v]) => !CONTEXT_KEY.test(k) || v.length > 512) ||
+    JSON.stringify(context).length > 4096
+  ) {
+    throw new VgsError(400, 'invalid_context', 'Context keys or values outside the API limits');
+  }
+  return context;
+}
 
 /** Hosts as the API takes them, or a VgsError naming the first one it would refuse. */
 export function checkAllowedHosts(hosts: string[]): string[] {
   const out = [...new Set(hosts.map((h) => h.trim().toLowerCase()))];
+  // Host pinning is the session's boundary: never leave it to the tenant's default.
+  if (out.length === 0) throw new VgsError(400, 'missing_hosts', 'At least one allowed host');
   if (out.length > MAX_ALLOWED_HOSTS) {
     throw new VgsError(400, 'too_many_hosts', `At most ${MAX_ALLOWED_HOSTS} allowed hosts`);
   }
@@ -194,12 +214,12 @@ export class Vgs {
         errors?: { code?: string; title?: string }[];
       };
       if (!res.ok) {
-        // Only the code and title: details can echo what we sent.
-        const e = data.errors?.[0];
+        // Only the code: titles and details can echo what we sent.
+        const code = data.errors?.[0]?.code ?? 'vgs_error';
         throw new VgsError(
           res.status,
-          e?.code ?? 'vgs_error',
-          `VGS ${method} ${path.split('?')[0]} failed: ${e?.title ?? res.status}${e?.code ? ` (${e.code})` : ''}`
+          code,
+          `VGS ${method} ${path.split('?')[0]} failed: ${res.status} (${code})`
         );
       }
       return data;
@@ -211,6 +231,13 @@ export class Vgs {
     if (input.cards.length === 0) throw new VgsError(400, 'missing_aliases', 'No card to reveal');
     if (input.cards.length > 1 && input.cards.some((c) => !c.label)) {
       throw new VgsError(400, 'invalid_card_label', 'Each card needs a label');
+    }
+    if (input.cards.some((c) => c.label !== undefined && !LABEL.test(c.label))) {
+      throw new VgsError(
+        400,
+        'invalid_card_label',
+        'Card labels are lowercase, at most 32 characters'
+      );
     }
     const parts = input.cards.reduce(
       (n, c) => n + [c.number, c.cvc, c.expiry, c.holder].filter(Boolean).length,
@@ -225,30 +252,42 @@ export class Vgs {
         attributes: {
           allowed_hosts: checkAllowedHosts(input.allowedHosts),
           cards: input.cards,
-          ...(input.context ? { context: input.context } : {})
+          ...(input.context ? { context: checkContext(input.context) } : {})
         }
       }
     });
+    const id = doc?.data?.id;
     const a = doc?.data?.attributes;
-    if (!doc?.data?.id || !a?.proxy?.url || !a.proxy.ca_bundle || !a.proxy.pac_url || !a.cards) {
+    const complete =
+      !!a?.proxy?.url &&
+      !!a.proxy.ca_bundle &&
+      a.cards?.length === input.cards.length &&
+      a.cards.every((c) => !!c.number?.value);
+    if (!id || !a?.proxy?.url || !a.proxy.ca_bundle || !a.cards || !complete) {
+      // A session we can't use still exists until it expires: end it now.
+      if (id) await this.revokeRevealSession(id).catch(() => {});
       throw new VgsError(
         502,
         'unexpected_response',
-        'VGS created a session without its proxy or cards'
+        'VGS created a session without its proxy or every card'
       );
     }
     return {
-      id: doc.data.id,
+      id,
       state: a.state ?? 'active',
       expiresAt: a.expires_at ?? '',
       cards: a.cards.map((c) => ({
         ...(c.label ? { label: c.label } : {}),
-        number: c.number?.value ?? '',
+        number: c.number!.value!,
         ...(c.cvc?.value ? { cvc: c.cvc.value } : {}),
         ...(c.expiry?.value ? { expiry: c.expiry.value } : {}),
         ...(c.holder?.value ? { holder: c.holder.value } : {})
       })),
-      proxy: { url: a.proxy.url, caBundle: a.proxy.ca_bundle, pacUrl: a.proxy.pac_url }
+      proxy: {
+        url: a.proxy.url,
+        caBundle: a.proxy.ca_bundle,
+        ...(a.proxy.pac_url ? { pacUrl: a.proxy.pac_url } : {})
+      }
     };
   }
 

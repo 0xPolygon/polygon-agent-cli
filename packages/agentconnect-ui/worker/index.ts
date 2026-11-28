@@ -98,11 +98,10 @@ export interface Env {
   KERNEL_AGENTCARD_CONFIG?: string;
   // VGS Agent Web Gateway, the second card provider for browser checkouts
   // (worker/vgs.ts): the tenant and a service account with reveal-sessions
-  // read and write. "live" uses VGS's live API; otherwise the sandbox.
+  // read and write. Sandbox only for now.
   VGS_VAULT_ID?: string;
   VGS_CLIENT_ID?: string;
   VGS_CLIENT_SECRET?: string;
-  VGS_ENVIRONMENT?: string;
   // The token OpenAI's plugin portal asks this domain to serve, to prove we own it.
   OPENAI_APPS_CHALLENGE?: string;
   // Caps MCP client registrations per address (wrangler.toml ratelimits).
