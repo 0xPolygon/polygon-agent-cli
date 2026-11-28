@@ -72,7 +72,16 @@ describe('RouteProxy', () => {
   it('refuses loopback and private addresses, including names that resolve to them', async () => {
     const proxy = new RouteProxy({ lookup: async () => '10.1.2.3' });
     const port = await proxy.listen();
-    for (const target of ['127.0.0.1:8080', '[::1]:8080', 'internal.example.com:443']) {
+    for (const target of [
+      '127.0.0.1:8080',
+      '[::1]:8080',
+      'internal.example.com:443',
+      // Chromium writes IPv4-mapped literals in hex: loopback and the metadata service.
+      '[::ffff:7f00:1]:8080',
+      '[::ffff:a9fe:a9fe]:80',
+      '[fe90::1]:80',
+      '[64:ff9b::a9fe:a9fe]:80'
+    ]) {
       const { status, sock } = await tunnel(port, target);
       expect(status).toBe(403);
       sock.destroy();
@@ -83,7 +92,11 @@ describe('RouteProxy', () => {
   it("sends the session's hosts through the VGS proxy with the session's login", async () => {
     const vgs = vgsHttp();
     const vgsPort = await listen(vgs.server);
-    const proxy = new RouteProxy({ allowPrivate: true, lookup: async () => '203.0.113.9' });
+    const proxy = new RouteProxy({
+      allowPrivate: true,
+      plainProxy: true,
+      lookup: async () => '203.0.113.9'
+    });
     const port = await proxy.listen();
     proxy.setRoute({
       proxyUrl: `http://RS1:${encodeURIComponent('p@ss:word')}@127.0.0.1:${vgsPort}`,
@@ -132,7 +145,11 @@ describe('RouteProxy', () => {
   it('answers 502 when VGS refuses the tunnel, and goes direct again once the route is cleared', async () => {
     const vgs = vgsHttp();
     const vgsPort = await listen(vgs.server);
-    const proxy = new RouteProxy({ allowPrivate: true, lookup: async () => '127.0.0.1' });
+    const proxy = new RouteProxy({
+      allowPrivate: true,
+      plainProxy: true,
+      lookup: async () => '127.0.0.1'
+    });
     const port = await proxy.listen();
     proxy.setRoute({
       proxyUrl: `http://RS1:wrong@127.0.0.1:${vgsPort}`,
@@ -154,12 +171,42 @@ describe('RouteProxy', () => {
   });
 
   it('refuses plain http to a payment host', async () => {
-    const proxy = new RouteProxy({ allowPrivate: true });
+    const proxy = new RouteProxy({ allowPrivate: true, plainProxy: true });
     const port = await proxy.listen();
     proxy.setRoute({ proxyUrl: 'http://RS1:x@127.0.0.1:1', caBundle: ca.ca, hosts: [PAY_HOST] });
     const status = await new Promise<number>((resolve) => {
       const s = net.connect(port, '127.0.0.1', () =>
         s.write(`GET http://${PAY_HOST}/ HTTP/1.1\r\nHost: ${PAY_HOST}\r\n\r\n`)
+      );
+      s.once('data', (c: Buffer) => {
+        resolve(Number(/HTTP\/1\.1 (\d{3})/.exec(c.toString())?.[1]));
+        s.destroy();
+      });
+    });
+    expect(status).toBe(403);
+    await proxy.close();
+  });
+});
+
+describe('RouteProxy setRoute', () => {
+  it('refuses a payment proxy without TLS: the CONNECT carries the session password', () => {
+    expect(() =>
+      new RouteProxy().setRoute({
+        proxyUrl: 'http://RS1:x@vgs.example:80',
+        caBundle: '',
+        hosts: []
+      })
+    ).toThrow('The payment proxy must be https');
+  });
+});
+
+describe('RouteProxy plain http', () => {
+  it('checks IPv6 literals by address, not as host names', async () => {
+    const proxy = new RouteProxy({ lookup: async () => '203.0.113.9' });
+    const port = await proxy.listen();
+    const status = await new Promise<number>((resolve) => {
+      const s = net.connect(port, '127.0.0.1', () =>
+        s.write('GET http://[::ffff:7f00:1]:8080/ HTTP/1.1\r\nHost: x\r\n\r\n')
       );
       s.once('data', (c: Buffer) => {
         resolve(Number(/HTTP\/1\.1 (\d{3})/.exec(c.toString())?.[1]));
@@ -182,6 +229,26 @@ describe('isPrivateAddress', () => {
     ['::1', true],
     ['fd00::1', true],
     ['::ffff:127.0.0.1', true],
+    ['::ffff:7f00:1', true],
+    ['::ffff:a9fe:a9fe', true],
+    ['::ffff:0a00:0001', true],
+    ['0:0:0:0:0:ffff:7f00:1', true],
+    ['::', true],
+    ['::127.0.0.1', true],
+    ['fe80::1', true],
+    ['fe90::1', true],
+    ['febf::1', true],
+    ['fec0::1', true],
+    ['fc00::1', true],
+    ['ff02::1', true],
+    ['64:ff9b::a9fe:a9fe', true],
+    ['2002:7f00:1::1', true],
+    ['fe80::1%eth0', true],
+    ['not-an-ip', true],
+    ['198.18.0.1', true],
+    ['::ffff:808:808', false],
+    ['64:ff9b::808:808', false],
+    ['2002:808:808::1', false],
     ['8.8.8.8', false],
     ['172.32.0.1', false],
     ['2606:4700::1111', false]

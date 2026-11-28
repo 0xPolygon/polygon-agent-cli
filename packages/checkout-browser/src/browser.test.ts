@@ -3,6 +3,7 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -49,7 +50,7 @@ describe.skipIf(!available)('CheckoutBrowser', { timeout: 60_000 }, () => {
   it('browses directly, then pays through the session with the cart intact', async () => {
     const vgs = fakeVgsProxy({ user: 'RS1', pass: 's3cret', payPort });
     const vgsPort = await listen(vgs.server);
-    const proxy = new RouteProxy({ allowPrivate: true });
+    const proxy = new RouteProxy({ allowPrivate: true, plainProxy: true });
     const browser = new CheckoutBrowser({ home, proxy, proxyPort: await proxy.listen() });
     await browser.start();
 
@@ -115,6 +116,21 @@ describe.skipIf(!available)('CheckoutBrowser', { timeout: 60_000 }, () => {
       url: `http://127.0.0.1:${storePort}/show`
     });
     expect(res).toEqual({ success: true, result: 403 });
+
+    // Chromium tunnels IPv4-mapped literals in hex form: [::ffff:7f00:1].
+    let reached = 0;
+    const probe = net.createServer((s) => {
+      reached++;
+      s.destroy();
+    });
+    const probePort = await listen(probe);
+    const mapped = await browser.run(
+      `return await page.goto(ARGS.url).then(() => 'loaded', () => 'refused');`,
+      { url: `https://[::ffff:7f00:1]:${probePort}/` }
+    );
+    expect(mapped).toEqual({ success: true, result: 'refused' });
+    expect(reached).toBe(0);
+    probe.close();
     await browser.close();
     await proxy.close();
   });

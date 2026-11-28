@@ -21,6 +21,9 @@ import type { PaymentRoute, RouteProxy } from './route-proxy.ts';
 
 const run = promisify(execFile);
 
+/** A CA bundle Chromium can't trust: the caller's mistake, not ours. */
+export class CaBundleError extends Error {}
+
 export interface RunResult {
   success: boolean;
   result?: unknown;
@@ -71,7 +74,7 @@ export class CheckoutBrowser {
   /** Adds a bundle's certificates to Chromium's trust store; whether any was new. */
   async #trust(bundle: string): Promise<boolean> {
     const certs = pemCertificates(bundle);
-    if (certs.length === 0) throw new Error('No certificate in the CA bundle');
+    if (certs.length === 0) throw new CaBundleError('No certificate in the CA bundle');
     let added = false;
     await fs.mkdir(path.join(this.#o.home, '.pki', 'nssdb'), { recursive: true });
     await run('certutil', ['-d', this.#nssdb, '-N', '--empty-password']).catch(() => {
@@ -81,9 +84,24 @@ export class CheckoutBrowser {
       const id = fingerprint(pem);
       if (this.#trusted.has(id)) continue;
       const file = path.join(this.#o.home, `ca-${id}.pem`);
-      await fs.writeFile(file, pem);
-      await run('certutil', ['-d', this.#nssdb, '-A', '-t', 'C,,', '-n', `vgs-${id}`, '-i', file]);
-      await fs.rm(file, { force: true });
+      try {
+        await fs.writeFile(file, pem);
+        await run('certutil', [
+          '-d',
+          this.#nssdb,
+          '-A',
+          '-t',
+          'C,,',
+          '-n',
+          `vgs-${id}`,
+          '-i',
+          file
+        ]);
+      } catch {
+        throw new CaBundleError('A certificate in the CA bundle could not be read');
+      } finally {
+        await fs.rm(file, { force: true });
+      }
       this.#trusted.add(id);
       added = true;
     }
@@ -170,12 +188,14 @@ export class CheckoutBrowser {
     this.#ctx = next;
   }
 
-  /** Closes the browser and forgets everything it saw. */
+  /** Closes the browser and forgets everything it saw, and every CA it trusted. */
   async close(): Promise<void> {
     this.unroute();
     const ctx = this.#ctx;
     this.#ctx = null;
     await ctx?.close().catch(() => {});
     await fs.rm(this.#profile, { recursive: true, force: true });
+    await fs.rm(path.join(this.#o.home, '.pki', 'nssdb'), { recursive: true, force: true });
+    this.#trusted.clear();
   }
 }

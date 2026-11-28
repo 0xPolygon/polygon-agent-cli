@@ -3,7 +3,7 @@
 // session's allowed hosts go through the VGS reveal session's proxy instead,
 // so the browser never changes proxy and keeps its tab, cookies and IP.
 //
-// It refuses private and loopback addresses, so a page can't reach the
+// It refuses private, loopback and link-local addresses, in any notation, so a page can't reach the
 // container's control API or anything else inside it.
 
 import type { Duplex } from 'node:stream';
@@ -29,31 +29,47 @@ interface Route {
   auth: string;
 }
 
-/** Whether an address is one the browser must never reach. */
+// IPv4 ranges the browser must never reach: this host, private networks,
+// carrier-grade NAT, link-local (the cloud metadata service), benchmarking,
+// multicast and reserved.
+const PRIVATE_V4: [string, number][] = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 3]
+];
+
+const hex16 = (hi: number, lo: number) => ((hi << 8) | lo).toString(16);
+
+// Matched numerically, so every notation of an address gets the same answer.
+const blocked = new net.BlockList();
+for (const [addr, prefix] of PRIVATE_V4) {
+  // Also matches IPv4-mapped IPv6 (::ffff:7f00:1, ::ffff:127.0.0.1).
+  blocked.addSubnet(addr, prefix, 'ipv4');
+  // The same ranges embedded in NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+  const [a, b, c, d] = addr.split('.').map(Number) as [number, number, number, number];
+  blocked.addSubnet(`64:ff9b::${hex16(a, b)}:${hex16(c, d)}`, 96 + prefix, 'ipv6');
+  blocked.addSubnet(`2002:${hex16(a, b)}:${hex16(c, d)}::`, 16 + prefix, 'ipv6');
+}
+blocked.addSubnet('::', 96, 'ipv6'); // unspecified, loopback, IPv4-compatible
+blocked.addSubnet('fc00::', 7, 'ipv6'); // unique local
+blocked.addSubnet('fe80::', 10, 'ipv6'); // link-local
+blocked.addSubnet('fec0::', 10, 'ipv6'); // site-local
+blocked.addSubnet('ff00::', 8, 'ipv6'); // multicast
+
+/** Whether an address is one the browser must never reach. Anything unparsable is. */
 export function isPrivateAddress(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number) as [number, number];
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
-  }
-  const v6 = ip.toLowerCase();
-  if (v6.startsWith('::ffff:')) return isPrivateAddress(v6.slice(7));
-  return (
-    v6 === '::' ||
-    v6 === '::1' ||
-    v6.startsWith('fc') ||
-    v6.startsWith('fd') ||
-    v6.startsWith('fe80') ||
-    v6.startsWith('ff')
-  );
+  // A zone id (fe80::1%eth0) only ever names a local link.
+  if (ip.includes('%')) return true;
+  const family = net.isIP(ip);
+  if (family === 0) return true;
+  return blocked.check(ip, family === 4 ? 'ipv4' : 'ipv6');
 }
 
 export type Lookup = (host: string) => Promise<string>;
@@ -73,13 +89,18 @@ export class RouteProxy {
   readonly #server: http.Server;
   readonly #lookup: Lookup;
   readonly #allowPrivate: boolean;
+  readonly #plainProxy: boolean;
   // Tunnels leave the HTTP server's books once upgraded: close them ourselves.
   readonly #tunnels = new Set<Duplex>();
 
-  /** `allowPrivate` is for tests only, where the fake store runs on loopback. */
-  constructor(opts: { lookup?: Lookup; allowPrivate?: boolean } = {}) {
+  /**
+   * `allowPrivate` and `plainProxy` are for tests only, where the fake store
+   * and the fake VGS proxy run on loopback, the proxy without TLS.
+   */
+  constructor(opts: { lookup?: Lookup; allowPrivate?: boolean; plainProxy?: boolean } = {}) {
     this.#lookup = opts.lookup ?? publicLookup;
     this.#allowPrivate = opts.allowPrivate ?? false;
+    this.#plainProxy = opts.plainProxy ?? false;
     this.#server = http.createServer((req, res) => void this.#plain(req, res));
     this.#server.on('connect', (req, socket, head) => void this.#connect(req, socket, head));
   }
@@ -106,8 +127,9 @@ export class RouteProxy {
       return;
     }
     const url = new URL(route.proxyUrl);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new Error('The payment proxy must be http or https');
+    // The CONNECT carries the session's password: never in clear text.
+    if (url.protocol !== 'https:' && !(this.#plainProxy && url.protocol === 'http:')) {
+      throw new Error('The payment proxy must be https');
     }
     const user = decodeURIComponent(url.username);
     const pass = decodeURIComponent(url.password);
@@ -221,7 +243,8 @@ export class RouteProxy {
       res.writeHead(400).end();
       return;
     }
-    const host = url.hostname.toLowerCase();
+    // URL keeps the brackets on IPv6 literals.
+    const host = url.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
     const ip = this.routes(host) ? null : await this.#publicAddress(host);
     if (!ip) {
       res.writeHead(403).end();

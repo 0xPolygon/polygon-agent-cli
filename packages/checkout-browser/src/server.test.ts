@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CheckoutBrowser } from './browser.ts';
 
+import { CaBundleError } from './browser.ts';
 import { controlServer } from './server.ts';
 
 const TOKEN = 'x'.repeat(40);
@@ -21,7 +22,8 @@ function fakeBrowser() {
       calls.push(['run', code, args, timeout]);
       return { success: true, result: 1 };
     },
-    async route(r: unknown) {
+    async route(r: { caBundle: string }) {
+      if (r.caBundle === 'BAD') throw new CaBundleError('No certificate in the CA bundle');
       calls.push(['route', r]);
       return { restarted: false };
     },
@@ -103,6 +105,13 @@ describe('control server', () => {
     expect(bad.status).toBe(400);
     expect(await bad.text()).not.toContain('s3cret');
     expect((await call('POST', '/browser/run', {})).status).toBe(400);
+    const badCa = await call('PUT', '/browser/payment-route', {
+      proxyUrl: 'https://RS1:s3cret@h',
+      caBundle: 'BAD',
+      hosts: ['h']
+    });
+    expect(badCa.status).toBe(400);
+    expect(await badCa.json()).toEqual({ error: 'No certificate in the CA bundle' });
     expect((await call('GET', '/nope')).status).toBe(404);
   });
 });

@@ -15,6 +15,8 @@ import http from 'node:http';
 
 import type { CheckoutBrowser } from './browser.ts';
 
+import { CaBundleError } from './browser.ts';
+
 const MAX_BODY = 1_000_000;
 
 class HttpError extends Error {
@@ -62,7 +64,8 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
     return got.length === expected.length && timingSafeEqual(got, expected);
   };
 
-  // Closes an idle browser, as Kernel did after its timeout.
+  // Closes an idle browser, as Kernel did after its timeout. Only the
+  // worker's own calls count as activity: a health check doesn't.
   let idle: NodeJS.Timeout | undefined;
   let idleMs = 15 * 60_000;
   const touch = () => {
@@ -113,13 +116,15 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
   };
 
   return http.createServer((req, res) => {
+    const active = (req.url ?? '').split('?')[0] !== '/health' && authorized(req);
     handle(req).then(
       ([status, out]) => {
-        touch();
+        if (active) touch();
         if (out === undefined) res.writeHead(status).end();
         else res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(out));
       },
-      (err: unknown) => {
+      (thrown: unknown) => {
+        const err = thrown instanceof CaBundleError ? new HttpError(400, thrown.message) : thrown;
         const status = err instanceof HttpError ? err.status : 500;
         // Never echo request bodies: they can hold the session's proxy password.
         const message = err instanceof HttpError ? err.message : 'Internal error';
