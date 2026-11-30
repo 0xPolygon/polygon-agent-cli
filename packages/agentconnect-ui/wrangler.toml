@@ -48,30 +48,47 @@ deleted_classes = ["SessionRelay"]
 name = "agentconnect-staging"
 # Its own list: the top-level SessionRelay migration must not apply here. v3
 # added a per-wallet payment lock for card purchases; v4 dropped it while cards
-# were built on their own branch. v5 adds each MCP connection's key, and v6
-# brings the payment lock back (worker/wallet-lock.ts).
+# were built on their own branch. v5 adds each MCP connection's key, v6
+# brings the payment lock back (worker/wallet-lock.ts), and v7 adds our own
+# checkout browsers (worker/checkout-browser-host.ts).
 migrations = [
   { tag = "v3", new_sqlite_classes = ["WalletLock"] },
   { tag = "v4", deleted_classes = ["WalletLock"] },
   { tag = "v5", new_sqlite_classes = ["AgentKey"] },
-  { tag = "v6", new_sqlite_classes = ["WalletLock"] }
+  { tag = "v6", new_sqlite_classes = ["WalletLock"] },
+  { tag = "v7", new_sqlite_classes = ["CheckoutBrowserHost"] }
 ]
 
-# Each MCP connection's key, and one object per wallet so a payment is claimed
-# once. No route reaches them: only this worker, through the bindings.
+# Each MCP connection's key, one object per wallet so a payment is claimed
+# once, and one per browser checkout owning its container. No route reaches
+# them: only this worker, through the bindings.
 durable_objects.bindings = [
   { name = "AGENT_KEYS", class_name = "AgentKey" },
-  { name = "WALLET_LOCK", class_name = "WalletLock" }
+  { name = "WALLET_LOCK", class_name = "WalletLock" },
+  { name = "CHECKOUT_BROWSER", class_name = "CheckoutBrowserHost" }
 ]
 
 routes = [
   { pattern = "agentconnect.staging.polygon.technology", custom_domain = true }
 ]
 
+# Headless Chromium for browser checkouts (packages/checkout-browser), one
+# container per checkout. Needs Containers on the account (Workers Paid). The
+# image is built from its Dockerfile on deploy. Staging only for now.
+[[env.staging.containers]]
+class_name = "CheckoutBrowserHost"
+image = "../checkout-browser/Dockerfile"
+image_build_context = "../checkout-browser"
+instance_type = "standard-1"
+max_instances = 10
+
 # Browser checkouts: the worker registers its AgentCard client with Kernel as
 # "<this>-<first 8 of the client id>" (worker/kernel.ts).
 [env.staging.vars]
 KERNEL_AGENTCARD_CONFIG = "agentconnect-staging"
+# "vgs" starts new browser checkouts in our own container instead of Kernel.
+# Unset (AgentCard on Kernel) until paying through VGS is wired up.
+# BROWSER_CHECKOUT_PROVIDER = "vgs"
 
 # No migrations: the staging worker never had the SessionRelay class, and
 # Cloudflare refuses to delete a class that doesn't exist.

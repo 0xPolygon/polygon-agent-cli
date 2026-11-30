@@ -9,6 +9,11 @@
 // The owner's approval link goes through our /approve page (signed in), never
 // to the agent: Kernel asks that AgentCard's link stays out of model context.
 //
+// With BROWSER_CHECKOUT_PROVIDER=vgs the browser is our own instead, a
+// container per checkout (checkout-browser-host.ts) that will pay through a
+// VGS Agent Web Gateway session. For now it browses only: paying there is not
+// wired up yet.
+//
 // The scripts below are fixed: what the agent sends (refs, text, keys, URLs)
 // reaches them as JSON data, never as code.
 
@@ -17,6 +22,7 @@ import type { AgentCardAuthorization } from './kernel.ts';
 import type { Approval, BrowserCheckout, CredentialStore } from './store.ts';
 import type { PaymentLock } from './wallet-lock.ts';
 
+import { BrowserClosedError, ContainerBrowsers } from './checkout-browser-host.ts';
 import { Kernel, KernelError } from './kernel.ts';
 import { createApproval, randomId, setApproval } from './services.ts';
 import { ValidationError } from './shipping.ts';
@@ -276,12 +282,34 @@ export function storeOutcome(page: {
 
 type Page = { url: string; title: string; text: string; elements: string[] };
 
+export type CheckoutProvider = 'agentcard' | 'vgs';
+
 export class BrowserCheckouts {
+  private readonly containers: ContainerBrowsers | null;
+  private readonly provider: CheckoutProvider;
+
   constructor(
     private readonly db: CredentialStore,
-    private readonly kernel: Kernel,
-    private readonly wallet: string
-  ) {}
+    private readonly kernelOrNull: Kernel | null,
+    private readonly wallet: string,
+    opts: { containers?: ContainerBrowsers | null; provider?: CheckoutProvider } = {}
+  ) {
+    this.containers = opts.containers ?? null;
+    this.provider = opts.provider ?? 'agentcard';
+  }
+
+  private get kernel(): Kernel {
+    if (!this.kernelOrNull) throw new ValidationError('Kernel is not configured on this server.');
+    return this.kernelOrNull;
+  }
+
+  // A VGS checkout's browser is ours, in a container.
+  private get ours(): ContainerBrowsers {
+    if (!this.containers) {
+      throw new ValidationError('Checkout browsers are not configured on this server.');
+    }
+    return this.containers;
+  }
 
   private async list(): Promise<BrowserCheckout[]> {
     return (await this.db.get(this.wallet)).browserCheckouts ?? [];
@@ -353,9 +381,15 @@ export class BrowserCheckouts {
   private async run<T>(c: BrowserCheckout, code: string, args: unknown, timeoutSec = 60) {
     let res;
     try {
-      res = await this.kernel.playwright(c.browserId, code, args, timeoutSec);
+      res =
+        c.provider === 'vgs'
+          ? await this.ours.run(c.browserId, code, args, timeoutSec)
+          : await this.kernel.playwright(c.browserId, code, args, timeoutSec);
     } catch (err) {
-      if (err instanceof KernelError && (err.status === 404 || err.status === 410)) {
+      const closed =
+        err instanceof BrowserClosedError ||
+        (err instanceof KernelError && (err.status === 404 || err.status === 410));
+      if (closed) {
         // A paid checkout stays paid; one the store hadn't answered can't be told now.
         if (OPEN.includes(c.status))
           await this.set(c.id, { status: 'failed', reason: 'browser_closed' });
@@ -395,15 +429,19 @@ export class BrowserCheckouts {
       }
       await this.cancel(open.id);
     }
-    const { name: vault } = await this.vault();
-    const browser = await this.kernel.createBrowser({
-      vault,
-      timeoutSeconds: BROWSER_TIMEOUT_SEC
-    });
+    let browserId: string;
+    if (this.provider === 'vgs') {
+      browserId = await this.ours.open();
+    } else {
+      const { name: vault } = await this.vault();
+      browserId = (await this.kernel.createBrowser({ vault, timeoutSeconds: BROWSER_TIMEOUT_SEC }))
+        .session_id;
+    }
     const now = new Date().toISOString();
     const c: BrowserCheckout = {
       id: randomId('bco'),
-      browserId: browser.session_id,
+      browserId,
+      ...(this.provider === 'vgs' ? { provider: 'vgs' as const } : {}),
       productUrl,
       description,
       status: 'browsing',
@@ -483,6 +521,11 @@ export class BrowserCheckouts {
     lock: PaymentLock | null
   ) {
     const c = await this.browsing(id);
+    if (c.provider === 'vgs') {
+      throw new ValidationError(
+        "Paying isn't available for this checkout yet: this server's checkout browser only browses for now. Tell the owner, and cancel the checkout."
+      );
+    }
     const totalCents = input.totalCents;
     if (
       !Number.isInteger(totalCents) ||
@@ -801,6 +844,12 @@ export class BrowserCheckouts {
   }
 
   private async close(c: BrowserCheckout) {
+    if (c.provider === 'vgs') {
+      await this.ours.close(c.browserId).catch((err) => {
+        console.error('[browser-checkout] close', err);
+      });
+      return;
+    }
     await this.kernel.deleteBrowser(c.browserId).catch((err) => {
       console.error('[browser-checkout] close', err);
     });
@@ -817,7 +866,7 @@ export class BrowserCheckouts {
   /** AgentCard's approval link for the owner, once the store's card request is held. */
   async approvalLink(checkoutId: string, waitSec = 15): Promise<string | null> {
     const c = await this.find(checkoutId);
-    if (c.status !== 'awaiting_approval') return null;
+    if (c.status !== 'awaiting_approval' || c.provider === 'vgs') return null;
     const card = await this.kernel.getItem(vaultName(this.wallet), cardKey(c.id), waitSec);
     const auth = card?.state.authorization;
     return auth && approvable(auth) && (!auth.browser_id || auth.browser_id === c.browserId)
@@ -826,7 +875,11 @@ export class BrowserCheckouts {
   }
 }
 
-/** A wallet's browser checkouts, or null where Kernel isn't configured. */
+/**
+ * A wallet's browser checkouts, or null where the provider new checkouts use
+ * isn't configured: Kernel with AgentCard, or our container for VGS. Either
+ * kind already open keeps working while its host is configured.
+ */
 export function browserCheckouts(
   env: Env,
   db: CredentialStore,
@@ -834,21 +887,17 @@ export function browserCheckouts(
 ): BrowserCheckouts | null {
   const { KERNEL_API_KEY, KERNEL_AGENTCARD_CONFIG, AGENTCARD_CLIENT_ID, AGENTCARD_CLIENT_SECRET } =
     env;
-  if (
-    !KERNEL_API_KEY ||
-    !KERNEL_AGENTCARD_CONFIG ||
-    !AGENTCARD_CLIENT_ID ||
-    !AGENTCARD_CLIENT_SECRET
-  )
-    return null;
-  return new BrowserCheckouts(
-    db,
-    new Kernel(KERNEL_API_KEY, KERNEL_AGENTCARD_CONFIG, {
-      clientId: AGENTCARD_CLIENT_ID,
-      clientSecret: AGENTCARD_CLIENT_SECRET
-    }),
-    wallet
-  );
+  const kernel =
+    KERNEL_API_KEY && KERNEL_AGENTCARD_CONFIG && AGENTCARD_CLIENT_ID && AGENTCARD_CLIENT_SECRET
+      ? new Kernel(KERNEL_API_KEY, KERNEL_AGENTCARD_CONFIG, {
+          clientId: AGENTCARD_CLIENT_ID,
+          clientSecret: AGENTCARD_CLIENT_SECRET
+        })
+      : null;
+  const containers = env.CHECKOUT_BROWSER ? new ContainerBrowsers(env.CHECKOUT_BROWSER) : null;
+  const provider: CheckoutProvider = env.BROWSER_CHECKOUT_PROVIDER === 'vgs' ? 'vgs' : 'agentcard';
+  if (provider === 'vgs' ? !containers : !kernel) return null;
+  return new BrowserCheckouts(db, kernel, wallet, { containers, provider });
 }
 
 function parseUrl(v: unknown): string {

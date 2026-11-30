@@ -64,6 +64,8 @@ export interface Quote {
 export interface BrowserCheckout {
   id: string;
   browserId: string;
+  // Set for a checkout in our own container browser (VGS); otherwise Kernel's, with AgentCard.
+  provider?: 'vgs';
   productUrl: string;
   description: string;
   status:
