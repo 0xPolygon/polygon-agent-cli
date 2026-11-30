@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ContainerBrowsers } from './checkout-browser-host.ts';
 import type { VaultItem } from './kernel.ts';
 import type { PaymentLock } from './wallet-lock.ts';
 
@@ -14,6 +15,7 @@ import {
   SNAPSHOT,
   storeOutcome
 } from './browser-checkout.ts';
+import { BrowserClosedError } from './checkout-browser-host.ts';
 import { Kernel, KernelError } from './kernel.ts';
 import { approvalForPage } from './services.ts';
 import { CredentialStore } from './store.ts';
@@ -573,6 +575,103 @@ describe('browser checkouts', () => {
     await checkouts.start({ productUrl: 'https://shop.example/q', description: 'y' });
     expect(deleted).toEqual(['b1']);
     expect(await checkouts.status(first.c.id, ORIGIN, 0)).toMatchObject({ status: 'canceled' });
+  });
+});
+
+describe('browser checkouts in our own container (VGS)', () => {
+  /** Our checkout browsers as the service uses them. */
+  function fakeContainers() {
+    const open = new Set<string>();
+    const calls: { browser: string; code: string; args: unknown }[] = [];
+    let n = 0;
+    const containers = {
+      open: async () => {
+        const id = `cb_${++n}`;
+        open.add(id);
+        return id;
+      },
+      run: async (id: string, code: string, args: unknown) => {
+        if (!open.has(id)) throw new BrowserClosedError();
+        calls.push({ browser: id, code, args });
+        return code === SNAPSHOT
+          ? { success: true, result: PAGE }
+          : { success: true, result: { opened: false } };
+      },
+      close: async (id: string) => void open.delete(id)
+    };
+    return { containers: containers as unknown as ContainerBrowsers, open, calls };
+  }
+
+  async function vgsSetup() {
+    const db = new CredentialStore(fakeKv(), 'test-credentials-key');
+    const f = fakeContainers();
+    // No Kernel at all: VGS checkouts never touch it.
+    const checkouts = new BrowserCheckouts(db, null, WALLET, {
+      containers: f.containers,
+      provider: 'vgs'
+    });
+    return { db, checkouts, ...f };
+  }
+
+  it('opens the product page in a new container, with no saved card needed yet', async () => {
+    const { checkouts, open, calls } = await vgsSetup();
+    const { c, page } = await checkouts.start({
+      productUrl: 'https://shop.example/p/1',
+      description: 'Coffee beans'
+    });
+    expect(c).toMatchObject({ status: 'browsing', browserId: 'cb_1', provider: 'vgs' });
+    expect(page).toEqual(PAGE);
+    expect([...open]).toEqual(['cb_1']);
+    expect(calls[0]).toEqual({
+      browser: 'cb_1',
+      code: ACT,
+      args: { action: 'open', url: 'https://shop.example/p/1' }
+    });
+  });
+
+  it('browses with the same scripts, and closes the container on cancel', async () => {
+    const { checkouts, open, calls } = await vgsSetup();
+    const { c } = await checkouts.start({
+      productUrl: 'https://shop.example/p/1',
+      description: 'Coffee beans'
+    });
+    await checkouts.act(c.id, { action: 'click', ref: 'e1' });
+    expect(calls.at(-2)).toMatchObject({ code: ACT, args: { action: 'click', ref: 'e1' } });
+    expect(calls.at(-1)).toMatchObject({ code: SNAPSHOT });
+    expect((await checkouts.cancel(c.id)).status).toBe('canceled');
+    expect(open.size).toBe(0);
+  });
+
+  it("doesn't pay yet", async () => {
+    const { checkouts } = await vgsSetup();
+    const { c } = await checkouts.start({
+      productUrl: 'https://shop.example/p/1',
+      description: 'Coffee beans'
+    });
+    await expect(pay(checkouts, c.id)).rejects.toThrow(/isn't available for this checkout yet/);
+    expect((await checkouts.find(c.id)).status).toBe('browsing');
+  });
+
+  it('fails the checkout once its container has closed', async () => {
+    const { checkouts, open } = await vgsSetup();
+    const { c } = await checkouts.start({
+      productUrl: 'https://shop.example/p/1',
+      description: 'Coffee beans'
+    });
+    open.clear();
+    await expect(checkouts.look(c.id)).rejects.toThrow(/has closed/);
+    expect((await checkouts.find(c.id)).status).toBe('failed');
+  });
+
+  it('keeps one checkout open at a time', async () => {
+    const { checkouts, open } = await vgsSetup();
+    const first = await checkouts.start({
+      productUrl: 'https://shop.example/p/1',
+      description: 'A'
+    });
+    await checkouts.start({ productUrl: 'https://shop.example/p/2', description: 'B' });
+    expect((await checkouts.find(first.c.id)).status).toBe('canceled');
+    expect([...open]).toEqual(['cb_2']);
   });
 });
 

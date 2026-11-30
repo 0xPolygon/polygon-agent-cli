@@ -102,6 +102,11 @@ export interface Env {
   VGS_VAULT_ID?: string;
   VGS_CLIENT_ID?: string;
   VGS_CLIENT_SECRET?: string;
+  // Our own checkout browsers: one container per checkout, each behind a
+  // Durable Object (checkout-browser-host.ts). "vgs" in BROWSER_CHECKOUT_PROVIDER
+  // starts new browser checkouts there instead of in Kernel.
+  CHECKOUT_BROWSER?: DurableObjectNamespace;
+  BROWSER_CHECKOUT_PROVIDER?: string;
   // The token OpenAI's plugin portal asks this domain to serve, to prove we own it.
   OPENAI_APPS_CHALLENGE?: string;
   // Caps MCP client registrations per address (wrangler.toml ratelimits).
@@ -1153,8 +1158,9 @@ export async function limitRegistration(request: Request, env: Env): Promise<Res
   );
 }
 
-// The Durable Object class wrangler binds as WALLET_LOCK.
+// The Durable Object classes wrangler binds as WALLET_LOCK and CHECKOUT_BROWSER.
 export { WalletLock } from './wallet-lock.ts';
+export { CheckoutBrowserHost } from './checkout-browser-host.ts';
 
 // Cloudflare Workers require a default export. Without the OAuth store the
 // site still runs; /mcp answers 404.

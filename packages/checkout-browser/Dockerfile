@@ -1,6 +1,7 @@
 # Headless Chromium for agent checkouts, run by the agentconnect worker as a
-# Cloudflare container: one container per checkout.
-FROM node:24-bookworm-slim AS runtime
+# Cloudflare container: one container per checkout. The runtime stage comes
+# last because that's the one wrangler builds on deploy.
+FROM node:24-bookworm-slim AS base
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     NODE_ENV=production \
@@ -21,13 +22,9 @@ RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund \
 COPY src/main.ts src/server.ts src/browser.ts src/route-proxy.ts ./src/
 
 RUN useradd --create-home --shell /usr/sbin/nologin browser
-USER browser
-EXPOSE 8080
-CMD ["node", "src/main.ts"]
 
 # The tests, against the same Chromium: docker build --target test .
-FROM runtime AS test
-USER root
+FROM base AS test
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl \
  && rm -rf /var/lib/apt/lists/* \
@@ -35,3 +32,8 @@ RUN apt-get update \
 COPY src ./src
 USER browser
 RUN ./node_modules/.bin/vitest run
+
+FROM base AS runtime
+USER browser
+EXPOSE 8080
+CMD ["node", "src/main.ts"]
