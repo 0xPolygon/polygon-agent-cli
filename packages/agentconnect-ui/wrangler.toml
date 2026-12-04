@@ -41,11 +41,15 @@ deleted_classes = ["SessionRelay"]
 name = "agentconnect-staging"
 # Its own list: the top-level SessionRelay migration must not apply here. v3
 # added a per-wallet payment lock for card purchases; v4 drops it while cards
-# are built on their own branch. v5 adds each MCP connection's key.
+# are built on their own branch. v5 adds each MCP connection's key. v6 is the
+# payment lock the old staging branch brought back and applied; v7 drops it
+# again now that staging deploys from main, which has no WalletLock class.
 migrations = [
   { tag = "v3", new_sqlite_classes = ["WalletLock"] },
   { tag = "v4", deleted_classes = ["WalletLock"] },
-  { tag = "v5", new_sqlite_classes = ["AgentKey"] }
+  { tag = "v5", new_sqlite_classes = ["AgentKey"] },
+  { tag = "v6", new_sqlite_classes = ["WalletLock"] },
+  { tag = "v7", deleted_classes = ["WalletLock"] }
 ]
 
 durable_objects.bindings = [{ name = "AGENT_KEYS", class_name = "AgentKey" }]
