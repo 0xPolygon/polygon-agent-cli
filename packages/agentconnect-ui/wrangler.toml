@@ -28,6 +28,8 @@ run_worker_first = [
 #   CREDENTIALS_KEY    random 32+ bytes; seals sign-ins in progress in KV
 #   INDEXER_ACCESS_KEY the dashboard's indexer key; balances for the MCP server
 #   TRAILS_API_KEY     the dashboard's Trails key; prices, swaps and bridges
+#   VGS_VAULT_ID / VGS_CLIENT_ID / VGS_CLIENT_SECRET  VGS tenant and service
+#                      account for Agent Web Gateway checkouts (staging only)
 # The MCP server needs the OAUTH_KV namespace; without it /mcp is not served.
 # Connections that move money need the AGENT_KEYS Durable Object: one per
 # connection, holding its key and allowance (worker/money/agent-key.ts).
