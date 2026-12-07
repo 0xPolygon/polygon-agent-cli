@@ -1,0 +1,19 @@
+{
+  "name": "@polygonlabs/checkout-browser",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Headless Chromium for agent checkouts, run as a container next to the agentconnect worker; pays through a VGS reveal session.",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright-core": "1.64.0"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "vitest": "^3.0.0"
+  }
+}
