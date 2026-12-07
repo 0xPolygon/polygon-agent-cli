@@ -8,6 +8,7 @@
 
 import type { Duplex } from 'node:stream';
 
+import { X509Certificate } from 'node:crypto';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -21,6 +22,18 @@ export interface PaymentRoute {
   // Exact hosts that go through VGS: the session's allowed hosts.
   hosts: string[];
 }
+
+/** A payment route we refuse: the caller's mistake, so nothing has changed. */
+export class RouteError extends Error {}
+
+/** Each certificate in a PEM bundle. */
+export function pemCertificates(bundle: string): string[] {
+  return bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+}
+
+const MAX_ROUTE_HOSTS = 20;
+const HOST_NAME =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 interface Route {
   url: URL;
@@ -90,17 +103,29 @@ export class RouteProxy {
   readonly #lookup: Lookup;
   readonly #allowPrivate: boolean;
   readonly #plainProxy: boolean;
+  readonly #roots: readonly string[];
   // Tunnels leave the HTTP server's books once upgraded: close them ourselves.
   readonly #tunnels = new Set<Duplex>();
+  // Open direct tunnels by target host, so a route set later can cut them.
+  readonly #direct = new Map<Duplex, string>();
 
   /**
    * `allowPrivate` and `plainProxy` are for tests only, where the fake store
-   * and the fake VGS proxy run on loopback, the proxy without TLS.
+   * and the fake VGS proxy run on loopback, the proxy without TLS. `roots` is
+   * a test's stand-in for the public roots, which it can't add a CA to.
    */
-  constructor(opts: { lookup?: Lookup; allowPrivate?: boolean; plainProxy?: boolean } = {}) {
+  constructor(
+    opts: {
+      lookup?: Lookup;
+      allowPrivate?: boolean;
+      plainProxy?: boolean;
+      roots?: readonly string[];
+    } = {}
+  ) {
     this.#lookup = opts.lookup ?? publicLookup;
     this.#allowPrivate = opts.allowPrivate ?? false;
     this.#plainProxy = opts.plainProxy ?? false;
+    this.#roots = opts.roots ?? tls.rootCertificates;
     this.#server = http.createServer((req, res) => void this.#plain(req, res));
     this.#server.on('connect', (req, socket, head) => void this.#connect(req, socket, head));
   }
@@ -120,25 +145,63 @@ export class RouteProxy {
     return new Promise((resolve) => this.#server.close(() => resolve()));
   }
 
-  /** Sends the route's hosts through VGS from the next connection on; null sends them direct again. */
-  setRoute(route: PaymentRoute | null): void {
-    if (!route) {
-      this.#route = null;
-      return;
+  /**
+   * Parses a route, or throws RouteError. Messages never quote the input:
+   * the URL holds the session's password.
+   */
+  checkRoute(route: PaymentRoute): Route {
+    let url: URL;
+    try {
+      url = new URL(route.proxyUrl);
+    } catch {
+      throw new RouteError('proxyUrl is not a valid URL');
     }
-    const url = new URL(route.proxyUrl);
     // The CONNECT carries the session's password: never in clear text.
     if (url.protocol !== 'https:' && !(this.#plainProxy && url.protocol === 'http:')) {
-      throw new Error('The payment proxy must be https');
+      throw new RouteError('The payment proxy must be https');
+    }
+    if (!url.username || !url.password) {
+      throw new RouteError('The payment proxy URL needs the session login');
+    }
+    if (route.hosts.length < 1 || route.hosts.length > MAX_ROUTE_HOSTS) {
+      throw new RouteError(`A route needs 1 to ${MAX_ROUTE_HOSTS} hosts`);
+    }
+    if (!route.hosts.every((h) => HOST_NAME.test(h))) {
+      throw new RouteError('A route host is not a valid host name');
+    }
+    const certs = pemCertificates(route.caBundle);
+    try {
+      if (certs.length === 0) throw new Error('none');
+      for (const pem of certs) new X509Certificate(pem);
+    } catch {
+      throw new RouteError('The route has no readable CA certificate');
     }
     const user = decodeURIComponent(url.username);
     const pass = decodeURIComponent(url.password);
-    this.#route = {
+    return {
       url,
       ca: route.caBundle,
       hosts: new Set(route.hosts.map((h) => h.toLowerCase())),
       auth: `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
     };
+  }
+
+  /**
+   * Sends the route's hosts through VGS from the next connection on; null
+   * sends them direct again. Direct tunnels already open to a route host are
+   * cut: a page can open its card frame's connection before the route exists,
+   * and Chromium would reuse it for the card, which then never meets VGS.
+   */
+  setRoute(route: PaymentRoute | null): void {
+    if (!route) {
+      this.#route = null;
+      return;
+    }
+    const next = this.checkRoute(route);
+    this.#route = next;
+    for (const [sock, host] of this.#direct) {
+      if (next.hosts.has(host)) sock.destroy();
+    }
   }
 
   /** Whether a host currently goes through VGS. */
@@ -162,7 +225,9 @@ export class RouteProxy {
               host: route.url.hostname,
               port: proxyPort,
               ...(net.isIP(route.url.hostname) ? {} : { servername: route.url.hostname }),
-              ca: route.ca
+              // The session proxy's own certificate chains to a public
+              // root; the session CA only covers the interception behind it.
+              ca: [...this.#roots, route.ca]
             })
           : net.connect(proxyPort, route.url.hostname);
       let buf = Buffer.alloc(0);
@@ -207,6 +272,7 @@ export class RouteProxy {
     if (!t) return refuse(400);
     const route = this.#route;
     let upstream: Duplex;
+    let direct = false;
     try {
       if (route?.hosts.has(t.host)) {
         upstream = await this.#viaVgs(route, t.host, t.port);
@@ -217,9 +283,19 @@ export class RouteProxy {
           const s = net.connect(t.port, ip, () => resolve(s));
           s.once('error', reject);
         });
+        direct = true;
       }
     } catch {
       return refuse(502);
+    }
+    // The route was set while we were connecting: this tunnel must not carry the card.
+    if (direct && this.routes(t.host)) {
+      upstream.destroy();
+      return refuse(502);
+    }
+    if (direct) {
+      this.#direct.set(client, t.host);
+      client.on('close', () => this.#direct.delete(client));
     }
     upstream.on('error', () => client.destroy());
     client.on('close', () => upstream.destroy());
