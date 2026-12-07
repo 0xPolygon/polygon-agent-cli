@@ -1,0 +1,10 @@
+name = "fernway-demo-store"
+compatibility_date = "2026-03-10"
+main = "src/worker.ts"
+# Served from a workers.dev URL on whichever Cloudflare account deploys it. No account id or routes
+# here: the person deploying chooses the account (see README).
+workers_dev = true
+send_metrics = false
+
+# Secrets, set with `wrangler secret put` (never committed): CKO_SECRET_KEY, CKO_PROCESSING_CHANNEL_ID.
+# CKO_PUBLIC_KEY and CKO_API_URL may be secrets too; the public key is served to every browser anyway.
