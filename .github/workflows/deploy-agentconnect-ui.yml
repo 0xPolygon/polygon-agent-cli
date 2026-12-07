@@ -74,6 +74,10 @@ jobs:
           INDEXER_ACCESS_KEY: ${{ secrets.VITE_INDEXER_ACCESS_KEY }}
           # The dashboard's Trails key: prices, swaps and bridges for MCP connections.
           TRAILS_API_KEY: ${{ secrets.VITE_TRAILS_API_KEY }}
+          # VGS sandbox tenant for Agent Web Gateway checkouts (worker/vgs.ts).
+          VGS_VAULT_ID: ${{ secrets.VGS_VAULT_ID }}
+          VGS_CLIENT_ID: ${{ secrets.VGS_CLIENT_ID }}
+          VGS_CLIENT_SECRET: ${{ secrets.VGS_CLIENT_SECRET }}
 
       - name: Deploy to staging
         run: pnpm exec wrangler deploy --env staging --secrets-file "$RUNNER_TEMP/worker-secrets.json"
