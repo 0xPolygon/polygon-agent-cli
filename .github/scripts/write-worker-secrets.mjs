@@ -10,7 +10,9 @@ const keys = [
   'TRAILS_API_KEY',
   'VGS_VAULT_ID',
   'VGS_CLIENT_ID',
-  'VGS_CLIENT_SECRET'
+  'VGS_CLIENT_SECRET',
+  'VGS_DEMO_CARD',
+  'VGS_DEMO_STORES'
 ];
 
 const runnerTemp = process.env.RUNNER_TEMP;

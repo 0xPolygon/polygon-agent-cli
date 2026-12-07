@@ -11,6 +11,8 @@ import { MoneyError } from './errors.ts';
 
 // How long the owner has to decide.
 export const ACTION_TTL_MS = 15 * 60 * 1000;
+// A card payment's approval is shorter: it must not outlive the checkout's browser.
+export const BROWSER_PAY_TTL_MS = 10 * 60 * 1000;
 // An approved spend that hasn't reported back by then has lost its result.
 export const RUN_TTL_MS = 30 * 60 * 1000;
 
@@ -52,6 +54,7 @@ export async function proposeAction<R>(params: {
   owner?: PendingAction['owner'];
   fund?: PendingAction['fund'];
   now: Date;
+  ttlMs?: number;
 }): Promise<PendingAction<R>> {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
     b.toString(16).padStart(2, '0')
@@ -66,7 +69,7 @@ export async function proposeAction<R>(params: {
     ...(params.fund ? { fund: params.fund } : {}),
     status: 'pending',
     createdAt: params.now.toISOString(),
-    expiresAt: new Date(params.now.getTime() + ACTION_TTL_MS).toISOString()
+    expiresAt: new Date(params.now.getTime() + (params.ttlMs ?? ACTION_TTL_MS)).toISOString()
   };
   await params.storage.put(key(id), action);
   return action;
@@ -118,7 +121,7 @@ export async function decideAction<R>(params: {
   storage: KeyStorage;
   id: string;
   approve: boolean;
-  run: (request: R) => Promise<unknown>;
+  run: (request: R, id: string) => Promise<unknown>;
   now: () => Date;
   defer?: boolean;
 }): Promise<PendingAction<R>> {
@@ -155,7 +158,7 @@ export async function decideAction<R>(params: {
 /** Runs the approved actions waiting in the queue, one after another. */
 export async function runQueuedActions<R>(
   storage: KeyStorage,
-  run: (request: R) => Promise<unknown>
+  run: (request: R, id: string) => Promise<unknown>
 ): Promise<void> {
   const actions = await storage.list<PendingAction<R>>({ prefix: 'action:' });
   for (const action of actions.values()) {
@@ -166,13 +169,13 @@ export async function runQueuedActions<R>(
 async function runAction<R>(
   storage: KeyStorage,
   action: PendingAction<R>,
-  run: (request: R) => Promise<unknown>
+  run: (request: R, id: string) => Promise<unknown>
 ): Promise<PendingAction<R>> {
   const decidedAt = action.decidedAt;
   // Marked before running, so nothing can run it a second time.
   await storage.put(key(action.id), { ...action, status: 'running', queued: false });
   try {
-    const result = await run(action.request);
+    const result = await run(action.request, action.id);
     const done = { ...action, status: 'done' as const, queued: false, decidedAt, result };
     await storage.put(key(action.id), done);
     return done;

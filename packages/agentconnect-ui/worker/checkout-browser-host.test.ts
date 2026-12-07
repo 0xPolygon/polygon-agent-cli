@@ -7,7 +7,14 @@ import {
 } from './checkout-browser-host.ts';
 
 /** Cloudflare's container as the object uses it, with the control API behind its port. */
-function fakeContainer(opts: { healthyAfter?: number; never?: boolean } = {}) {
+function fakeContainer(
+  opts: {
+    healthyAfter?: number;
+    never?: boolean;
+    // Delays a browsing script's answer (a script already on its way when a payment holds the page).
+    onRun?: (code: unknown) => Promise<void>;
+  } = {}
+) {
   const seen: { method: string; path: string; auth: string | null; body: unknown }[] = [];
   let env: Record<string, string> = {};
   let health = 0;
@@ -44,7 +51,10 @@ function fakeContainer(opts: { healthyAfter?: number; never?: boolean } = {}) {
           body: init.body ? JSON.parse(init.body as string) : undefined
         });
         if (auth !== `Bearer ${env.CONTROL_TOKEN}`) return new Response(null, { status: 401 });
-        if (path === '/browser/run') return Response.json({ success: true, result: 'ok' });
+        if (path === '/browser/run') {
+          await opts.onRun?.(init.body ? JSON.parse(init.body as string).code : undefined);
+          return Response.json({ success: true, result: 'ok' });
+        }
         return new Response(null, { status: init.method === 'POST' ? 201 : 204 });
       }
     })
@@ -58,6 +68,7 @@ function fakeStorage() {
     alarm: null as number | null,
     get: async <T>(k: string) => data.get(k) as T | undefined,
     put: async (k: string, v: unknown) => void data.set(k, v),
+    delete: async (k: string) => data.delete(k),
     deleteAll: async () => data.clear(),
     setAlarm: async (t: number) => void (s.alarm = t),
     deleteAlarm: async () => void (s.alarm = null),
@@ -145,6 +156,113 @@ describe('CheckoutBrowserHost', () => {
     expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(410);
   });
 
+  describe('paying', () => {
+    const route = {
+      proxyUrl: 'https://u:p@proxy.test:8443',
+      caBundle: 'PEM',
+      hosts: ['pay.example.com']
+    };
+    async function opened() {
+      const f = fakeContainer();
+      const host = new CheckoutBrowserHost({ storage: fakeStorage(), container: f.container });
+      await call(host, 'POST', '/open', {});
+      return { host, ...f };
+    }
+
+    // The hold a payment starts with, bound to the owner's approval.
+    const held = async (host: CheckoutBrowserHost, actionId = 'a1') => {
+      expect((await call(host, 'POST', '/hold')).status).toBe(204);
+      expect((await call(host, 'PUT', '/hold', { actionId })).status).toBe(204);
+    };
+
+    it('gives the claim to the first caller only, and only to the approval the hold is bound to', async () => {
+      const { host } = await opened();
+      expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(409);
+      await held(host);
+      expect((await call(host, 'POST', '/payment/claim', { actionId: 'other' })).status).toBe(409);
+      expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(204);
+      expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(409);
+      expect((await call(host, 'POST', '/payment/claim', {})).status).toBe(400);
+    });
+
+    it('cannot be held or claimed on a closed browser', async () => {
+      const { host } = await opened();
+      await call(host, 'POST', '/close');
+      expect((await call(host, 'POST', '/hold')).status).toBe(410);
+      expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(410);
+    });
+
+    it('holds the page for one payment request at a time, and gives it back until claimed', async () => {
+      const { host } = await opened();
+      expect((await call(host, 'POST', '/hold')).status).toBe(204);
+      expect((await call(host, 'POST', '/hold')).status).toBe(409);
+      // Bound once: a second approval can't take over the hold.
+      expect((await call(host, 'PUT', '/hold', { actionId: 'a1' })).status).toBe(204);
+      expect((await call(host, 'PUT', '/hold', { actionId: 'a2' })).status).toBe(409);
+      expect((await call(host, 'DELETE', '/hold')).status).toBe(204);
+      expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(200);
+      await held(host, 'a3');
+      await call(host, 'POST', '/payment/claim', { actionId: 'a3' });
+      expect((await call(host, 'DELETE', '/hold')).status).toBe(409);
+      expect((await call(host, 'POST', '/hold')).status).toBe(409);
+    });
+
+    it("refuses browsing scripts while held and once claimed, and the payment's own before", async () => {
+      const { host, seen } = await opened();
+      expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(409);
+      await call(host, 'POST', '/hold');
+      expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
+      expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(200);
+      await call(host, 'PUT', '/hold', { actionId: 'a1' });
+      await call(host, 'POST', '/payment/claim', { actionId: 'a1' });
+      expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
+      expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(200);
+      // The flag is the object's business: the container never sees it.
+      expect(seen.at(-1)?.body).toEqual({ code: 'x' });
+    });
+
+    it('waits for a browsing script already on its way before the hold is granted', async () => {
+      let finish: () => void = () => {};
+      const gate = new Promise<void>((r) => (finish = r));
+      const f = fakeContainer({ onRun: (code) => (code === 'slow' ? gate : Promise.resolve()) });
+      const host = new CheckoutBrowserHost({ storage: fakeStorage(), container: f.container });
+      await call(host, 'POST', '/open', {});
+      const running = call(host, 'POST', '/run', { code: 'slow' });
+      await new Promise((r) => setTimeout(r, 0));
+      let granted = false;
+      const hold = call(host, 'POST', '/hold').then((r) => {
+        granted = true;
+        return r.status;
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      // The page is already refused to new scripts, but the hold isn't answered until the old one ends.
+      expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
+      expect(granted).toBe(false);
+      finish();
+      expect(await hold).toBe(204);
+      expect((await running).status).toBe(200);
+    });
+
+    it('sets a payment route once, and only for a claimed payment', async () => {
+      const { host, seen } = await opened();
+      expect((await call(host, 'PUT', '/payment-route', route)).status).toBe(409);
+      await held(host);
+      await call(host, 'POST', '/payment/claim', { actionId: 'a1' });
+      expect(
+        (await call(host, 'PUT', '/payment-route', { ...route, noRestart: true })).status
+      ).toBe(204);
+      expect(seen.at(-1)).toMatchObject({
+        method: 'PUT',
+        path: '/browser/payment-route',
+        body: { noRestart: true }
+      });
+      const before = seen.length;
+      expect((await call(host, 'PUT', '/payment-route', route)).status).toBe(409);
+      expect(seen).toHaveLength(before);
+      expect((await call(host, 'DELETE', '/payment-route')).status).toBe(204);
+    });
+  });
+
   it('says so without containers', async () => {
     const host = new CheckoutBrowserHost({ storage: fakeStorage() });
     expect((await call(host, 'POST', '/open', {})).status).toBe(503);
@@ -152,6 +270,28 @@ describe('CheckoutBrowserHost', () => {
 });
 
 describe('ContainerBrowsers', () => {
+  it('reports a taken claim as false, and a closed browser as closed', async () => {
+    const f = fakeContainer();
+    const host = new CheckoutBrowserHost({ storage: fakeStorage(), container: f.container });
+    const ns = {
+      idFromName: (n: string) => n,
+      get: () => ({
+        fetch: (url: string, init?: RequestInit) => host.fetch(new Request(url, init))
+      })
+    } as unknown as DurableObjectNamespace;
+    const browsers = new ContainerBrowsers(ns);
+    const id = await browsers.open();
+    expect(await browsers.claim(id, 'a1')).toBe(false);
+    await browsers.hold(id);
+    await expect(browsers.hold(id)).rejects.toMatchObject({ status: 409 });
+    await browsers.bindApproval(id, 'a1');
+    expect(await browsers.claim(id, 'a2')).toBe(false);
+    expect(await browsers.claim(id, 'a1')).toBe(true);
+    expect(await browsers.claim(id, 'a1')).toBe(false);
+    await browsers.close(id);
+    await expect(browsers.claim(id, 'a3')).rejects.toBeInstanceOf(BrowserClosedError);
+  });
+
   /** The namespace, routing each name to its own object over a fake container. */
   function namespace() {
     const hosts = new Map<string, CheckoutBrowserHost>();

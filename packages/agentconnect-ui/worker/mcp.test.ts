@@ -403,6 +403,81 @@ describe('MCP browser checkout tools', () => {
     expect(await instructions(env())).not.toMatch(/browser_click/);
   });
 
+  describe('paying', () => {
+    const PAY_TOOLS = ['pay_browser_checkout', 'browser_checkout_status'];
+    const withPay = (): Env => ({
+      ...withBrowsers(),
+      VGS_VAULT_ID: 'tnt',
+      VGS_CLIENT_ID: 'id',
+      VGS_CLIENT_SECRET: 'secret',
+      VGS_DEMO_CARD: JSON.stringify({
+        panAlias: 'tok',
+        bin: '222269',
+        last4: '4574',
+        brand: 'Mastercard',
+        expMonth: 12,
+        expYear: 2027,
+        holder: 'Test Shopper'
+      }),
+      VGS_DEMO_STORES: JSON.stringify({
+        'https://shop.example': { name: 'Shop', paymentHosts: ['pay.example.com'] }
+      })
+    });
+
+    it('lists them for standard and ChatGPT connections with a key, never for Muse', async () => {
+      for (const props of [
+        { ...OWNER, keyId: 'k1' },
+        { ...OPENAI, keyId: 'k1' }
+      ]) {
+        expect(await names(withPay(), props)).toEqual(expect.arrayContaining(PAY_TOOLS));
+      }
+      const muse = await names(withPay(), { ...MUSE, keyId: 'k1' });
+      expect(muse.filter((n) => PAY_TOOLS.includes(n))).toEqual([]);
+    });
+
+    it('hides them without a key, the card config, VGS or the browsers, and refuses a call by name', async () => {
+      const noCard: Env = { ...withPay(), VGS_DEMO_CARD: undefined };
+      const noVgs: Env = { ...withPay(), VGS_CLIENT_SECRET: undefined };
+      for (const [e, props] of [
+        [withPay(), OWNER],
+        [noCard, { ...OWNER, keyId: 'k1' }],
+        [noVgs, { ...OWNER, keyId: 'k1' }],
+        [env(), { ...OWNER, keyId: 'k1' }]
+      ] as const) {
+        expect((await names(e, props)).filter((n) => PAY_TOOLS.includes(n))).toEqual([]);
+      }
+      const { body } = await rpc(
+        withPay(),
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'pay_browser_checkout', arguments: {} }
+        },
+        OWNER
+      );
+      expect(body).toMatchObject({ error: { code: -32602 } });
+    });
+
+    it('tells the agent to pay through the owner approval, and never to retry', async () => {
+      const text = (
+        (
+          await rpc(
+            withPay(),
+            { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+            {
+              ...OWNER,
+              keyId: 'k1'
+            }
+          )
+        ).body as { result: { instructions: string } }
+      ).result.instructions;
+      expect(text).toMatch(/pay_browser_checkout/);
+      expect(text).toMatch(/Never retry a payment/);
+      expect(text).not.toMatch(/isn't available yet/);
+    });
+  });
+
   it("returns a checkout's refusal as a tool error the agent can read", async () => {
     const r = await call(withBrowsers(), 'start_browser_checkout', OWNER, {
       product_url: 'ftp://shop.example',

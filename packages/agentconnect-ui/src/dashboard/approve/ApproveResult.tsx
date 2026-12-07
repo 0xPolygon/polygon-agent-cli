@@ -26,17 +26,29 @@ interface ApproveResultProps {
   status: Finished;
   appName: string;
   failure?: string;
+  // A card payment the store never confirmed: it may have gone through.
+  unconfirmed?: boolean;
+  // What the store answered, for a payment that went through.
+  outcome?: string;
 }
 
-export function ApproveResult({ status, appName, failure }: ApproveResultProps) {
+export function ApproveResult({
+  status,
+  appName,
+  failure,
+  unconfirmed,
+  outcome
+}: ApproveResultProps) {
   const { variant, icon } = LOOK[status];
   return (
     <Alert variant={variant} size="sm" role={status === 'failed' ? 'alert' : 'status'}>
       <AlertIcon variant={variant} icon={icon} />
-      <AlertTitle className="text-base">{DONE[status]}</AlertTitle>
-      {(failure || status !== 'expired') && (
+      <AlertTitle className="text-base">
+        {unconfirmed ? "Approved. The store hasn't confirmed the order yet." : DONE[status]}
+      </AlertTitle>
+      {(failure || outcome || status !== 'expired') && (
         <AlertDescription className="text-sm">
-          {failure && <span className="block">{failure}</span>}
+          {(failure ?? outcome) && <span className="block">{failure ?? outcome}</span>}
           {status !== 'expired' && (
             <span className="block">You can close this tab and go back to {appName}.</span>
           )}

@@ -20,6 +20,8 @@ export type MoneyCode =
   | 'upstream_unavailable'
   | 'upstream_error'
   | 'rate_limited'
+  // A card payment pressed pay but the store didn't confirm: never retried
+  | 'payment_unconfirmed'
   // Polymarket
   | 'region_blocked'
   | 'region_close_only'

@@ -24,17 +24,22 @@ import {
   RemoteAccessClient
 } from '@polygonlabs/oms-wallet';
 
+import type { BrowserEnv } from '../browser-checkout.ts';
+import type { BrowserPay } from '../browser-pay.ts';
 import type { EarnDeps } from './earn.ts';
 import type { EngineDeps, TransferRecord } from './engine.ts';
 import type { PlanJson } from './plan.ts';
 import type { QuoteParams, TradeDeps, TradeRecord } from './trade.ts';
 import type { PayParams, PendingAuthorization, X402Deps } from './x402.ts';
 
+import { browserCheckouts } from '../browser-checkout.ts';
+import { formatMoney } from '../browser-pay.ts';
 import { logError } from '../log.ts';
 import { publishableKey } from '../oms-config.ts';
 import { AgentKeyRequest } from '../schemas.ts';
 import { deriveKey, openSealed, seal } from '../store.ts';
 import {
+  BROWSER_PAY_TTL_MS,
   beginOwnerAction,
   decideAction,
   endOwnerAction,
@@ -85,7 +90,7 @@ const APP_LOGO_URL = 'https://agents.polygon.technology/polygon-logo.png';
 // The key outlives the sessions slightly, so a session never outlives its key.
 const LIFETIME_MARGIN_SECONDS = 24 * 60 * 60;
 
-export interface AgentKeyEnv {
+export interface AgentKeyEnv extends BrowserEnv {
   // This class's own namespace: a connection reaches its wallet's object.
   AGENT_KEYS?: DurableObjectNamespace;
   CREDENTIALS_KEY?: string;
@@ -191,6 +196,9 @@ export type KeyRequest =
     }
   | { op: 'revoke'; wallet: string }
   // A spend the owner approves first (money/actions.ts): saved, not run.
+  // A card payment in a browser checkout, run once the owner approves it. Only
+  // reached through an approval: the agent has no way to ask for it directly.
+  | ({ op: 'browser_pay'; wallet: string; approvalId?: string } & BrowserPay)
   | { op: 'propose'; wallet: string; appName: string; request: SpendRequest }
   // Several spends the owner approves at once, run in order.
   | { op: 'propose_bundle'; wallet: string; appName: string; steps: SpendRequest[] }
@@ -229,6 +237,7 @@ export type SpendRequest =
   | Omit<Extract<KeyRequest, { op: 'send' }>, 'wallet'>
   | Omit<Extract<KeyRequest, { op: 'swap' }>, 'wallet'>
   | Omit<Extract<KeyRequest, { op: 'pay_service' }>, 'wallet'>
+  | Omit<Extract<KeyRequest, { op: 'browser_pay' }>, 'wallet'>
   | WithoutWallet<
       Extract<KeyRequest, { op: 'pm_deposit' | 'pm_buy' | 'pm_sell' | 'earn_deposit' }>
     >;
@@ -282,6 +291,10 @@ export class AgentKey {
   pmOverrides?: Record<string, unknown>;
   // The wallet's object (tests); AGENT_KEYS otherwise.
   walletStore?: (wallet: string) => (req: WalletStoreRequest) => Promise<KeyResponse>;
+  // Where an approved card payment runs (tests); the browser checkouts otherwise.
+  browserPayer?: (
+    wallet: string
+  ) => { payApproved(req: BrowserPay, actionId: string): Promise<unknown> } | null;
 
   constructor(
     state: { storage: KeyStorage & { setAlarm?: (at: number) => Promise<void> } },
@@ -312,18 +325,24 @@ export class AgentKey {
   private async runQueued(): Promise<void> {
     const record = await this.storage.get<KeyRecord>('record');
     if (!record) return;
-    await runQueuedActions<ApprovedRequest>(this.storage, (request) =>
-      this.runApproved(record, request)
+    await runQueuedActions<ApprovedRequest>(this.storage, (request, id) =>
+      this.runApproved(record, request, id)
     );
   }
 
   // Runs as if the agent had asked, within the allowance like any spend. A
   // bundle runs its steps in order and stops at the first that fails.
-  private async runApproved(record: KeyRecord, request: ApprovedRequest): Promise<unknown> {
+  private async runApproved(
+    record: KeyRecord,
+    request: ApprovedRequest,
+    actionId: string
+  ): Promise<unknown> {
     const one = (step: SpendRequest) =>
       this.dispatch({
         ...step,
         ...(step.op === 'swap' ? { approved: true } : {}),
+        // A card payment runs only for the approval it was asked in.
+        ...(step.op === 'browser_pay' ? { approvalId: actionId } : {}),
         wallet: record.wallet
       } as KeyRequest);
     if (request.op !== 'bundle') return one(request);
@@ -440,6 +459,20 @@ export class AgentKey {
         const { op: _op, wallet: _wallet, ...params } = req;
         return payAndFetch(params, await this.x402Deps(record), OWN_HOSTS);
       }
+      case 'browser_pay': {
+        const { op: _op, wallet: _wallet, approvalId, ...pay } = req;
+        const payer = (this.browserPayer ?? ((w) => browserCheckouts(this.env, w)))(record.wallet);
+        if (!payer) {
+          throw new MoneyError({ code: 'not_set_up', message: "Paying isn't set up here." });
+        }
+        if (!approvalId) {
+          throw new MoneyError({
+            code: 'invalid_input',
+            message: 'A card payment runs only from its own approval.'
+          });
+        }
+        return payer.payApproved(pay, approvalId);
+      }
       case 'earn_vaults': {
         const deps = this.earnDeps();
         const vaults = await listVaults(req.chain, deps);
@@ -543,7 +576,8 @@ export class AgentKey {
       title,
       details,
       appName,
-      now: this.now()
+      now: this.now(),
+      ...(request.op === 'browser_pay' ? { ttlMs: BROWSER_PAY_TTL_MS } : {})
     });
     return viewAction(action);
   }
@@ -630,6 +664,19 @@ export class AgentKey {
         { label: 'Vault', value: `${vault.name} (${vault.address})` },
         { label: 'Network', value: vault.chain },
         { label: 'Rate today', value: `${vault.apy}% a year, not fixed` }
+      ];
+    } else if (request.op === 'browser_pay') {
+      title = `Pay ${formatMoney(request.totalMinor, request.currency)} at ${request.storeName}`;
+      details = [
+        { label: 'Store', value: request.origin },
+        ...(request.summary
+          ? [{ label: 'As shown by the store', value: request.summary.slice(0, 400) }]
+          : []),
+        { label: 'The agent says it is for', value: request.description },
+        { label: 'Total', value: formatMoney(request.totalMinor, request.currency) },
+        { label: 'Card', value: `${request.card.brand} ••••${request.card.last4}` },
+        { label: 'Card details go only to', value: request.paymentHosts.join(', ') },
+        { label: 'Note', value: 'Paid once. Never retried.' }
       ];
     } else if (request.op === 'pay_service') {
       title = `Pay up to $${request.maxUsd} for a web service`;
