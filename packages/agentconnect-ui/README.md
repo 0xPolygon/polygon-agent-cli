@@ -24,7 +24,8 @@ and read the install guide from the site.
 - `worker/`: the Cloudflare Worker. `index.ts` is the entry point and the one
   place to read the routing; `mcp.ts` defines the MCP server and its tools;
   `owner-signin.ts` and `owner-session.ts` own site sign-in and its cookie;
-  `money/` holds what MCP connections use to spend.
+  `money/` holds what MCP connections use to spend; `browser-checkout.ts` and
+  `checkout-browser-host.ts` let an agent with no browser shop in one of ours (staging only).
 - `wrangler.toml`: the Worker's bindings, routes, migrations and
   per-environment settings, with comments on why each exists.
 - `vite.config.ts` and `skills-index.ts`: the build, including the step that

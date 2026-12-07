@@ -46,13 +46,31 @@ const MONEY = [
   'get_action'
 ] as const;
 
+// Browsing a store in our own checkout browser (browser-checkout.ts). Moves no
+// money, so no allowance is needed; listed only where the worker has the browsers.
+export const BROWSER_TOOLS = [
+  'start_browser_checkout',
+  'browser_look',
+  'browser_click',
+  'browser_type',
+  'browser_select',
+  'browser_press',
+  'browser_scroll',
+  'browser_open',
+  'cancel_browser_checkout'
+] as const;
+
 // Only where the owner approves each spend: several approved at once.
 const BUNDLE = ['propose_bundle'] as const;
 
 export const PROFILES: Record<Profile, ProfilePolicy> = {
-  standard: { tools: [...READ, ...MONEY], movesMoney: true, ownerApproves: false },
+  standard: {
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS],
+    movesMoney: true,
+    ownerApproves: false
+  },
   openai: {
-    tools: [...READ, ...MONEY, ...BUNDLE],
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BUNDLE],
     movesMoney: true,
     ownerApproves: true
   },

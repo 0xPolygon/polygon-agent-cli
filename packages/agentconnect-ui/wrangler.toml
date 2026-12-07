@@ -45,20 +45,37 @@ name = "agentconnect-staging"
 # added a per-wallet payment lock for card purchases; v4 drops it while cards
 # are built on their own branch. v5 adds each MCP connection's key. v6 is the
 # payment lock the old staging branch brought back and applied; v7 drops it
-# again now that staging deploys from main, which has no WalletLock class.
+# again now that staging deploys from main, which has no WalletLock class. v8
+# adds our own checkout browsers (worker/checkout-browser-host.ts).
 migrations = [
   { tag = "v3", new_sqlite_classes = ["WalletLock"] },
   { tag = "v4", deleted_classes = ["WalletLock"] },
   { tag = "v5", new_sqlite_classes = ["AgentKey"] },
   { tag = "v6", new_sqlite_classes = ["WalletLock"] },
-  { tag = "v7", deleted_classes = ["WalletLock"] }
+  { tag = "v7", deleted_classes = ["WalletLock"] },
+  { tag = "v8", new_sqlite_classes = ["CheckoutBrowserHost"] }
 ]
 
-durable_objects.bindings = [{ name = "AGENT_KEYS", class_name = "AgentKey" }]
+# One CheckoutBrowserHost per browser checkout, owning its container. No route
+# reaches them: only this worker, through the binding.
+durable_objects.bindings = [
+  { name = "AGENT_KEYS", class_name = "AgentKey" },
+  { name = "CHECKOUT_BROWSER", class_name = "CheckoutBrowserHost" }
+]
 
 routes = [
   { pattern = "agentconnect.staging.polygon.technology", custom_domain = true }
 ]
+
+# Headless Chromium for browser checkouts (packages/checkout-browser), one
+# container per checkout. Needs Containers on the account (Workers Paid). The
+# image is built from its Dockerfile on deploy. Staging only for now.
+[[env.staging.containers]]
+class_name = "CheckoutBrowserHost"
+image = "../checkout-browser/Dockerfile"
+image_build_context = "../checkout-browser"
+instance_type = "standard-1"
+max_instances = 10
 
 # No migrations: the staging worker never had the SessionRelay class, and
 # Cloudflare refuses to delete a class that doesn't exist.
