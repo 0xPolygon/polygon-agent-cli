@@ -5,7 +5,10 @@
 //
 //   POST   /browser                {caBundles?, idleSeconds?}       start the browser
 //   POST   /browser/run            {code, args?, timeoutSec?}       run a script
-//   PUT    /browser/payment-route  {proxyUrl, caBundle, hosts}      pay through VGS
+//   PUT    /browser/payment-route  {proxyUrl, caBundle, hosts, noRestart?}
+//                                  pay through VGS, once per browser; answers
+//                                  {restarted, trustedCas}; 409 if already set,
+//                                  or if noRestart and the CA is new to the browser
 //   DELETE /browser/payment-route                                   stop paying through VGS
 //   DELETE /browser                                                 close it
 //   GET    /health
@@ -15,7 +18,8 @@ import http from 'node:http';
 
 import type { CheckoutBrowser } from './browser.ts';
 
-import { CaBundleError } from './browser.ts';
+import { CaBundleError, ConflictError } from './browser.ts';
+import { RouteError } from './route-proxy.ts';
 
 const MAX_BODY = 1_000_000;
 
@@ -95,13 +99,19 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
       case 'PUT /browser/payment-route': {
         const b = await body(req);
         if (!browser.open) throw new HttpError(410, 'The browser has closed');
+        if (b.noRestart !== undefined && typeof b.noRestart !== 'boolean') {
+          throw new HttpError(400, 'noRestart must be a boolean');
+        }
         return [
           200,
-          await browser.route({
-            proxyUrl: string(b.proxyUrl, 'proxyUrl'),
-            caBundle: string(b.caBundle, 'caBundle'),
-            hosts: strings(b.hosts, 'hosts')
-          })
+          await browser.route(
+            {
+              proxyUrl: string(b.proxyUrl, 'proxyUrl'),
+              caBundle: string(b.caBundle, 'caBundle'),
+              hosts: strings(b.hosts, 'hosts')
+            },
+            { noRestart: b.noRestart === true }
+          )
         ];
       }
       case 'DELETE /browser/payment-route':
@@ -124,7 +134,12 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
         else res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(out));
       },
       (thrown: unknown) => {
-        const err = thrown instanceof CaBundleError ? new HttpError(400, thrown.message) : thrown;
+        const err =
+          thrown instanceof CaBundleError || thrown instanceof RouteError
+            ? new HttpError(400, thrown.message)
+            : thrown instanceof ConflictError
+              ? new HttpError(409, thrown.message)
+              : thrown;
         const status = err instanceof HttpError ? err.status : 500;
         // Never echo request bodies: they can hold the session's proxy password.
         const message = err instanceof HttpError ? err.message : 'Internal error';

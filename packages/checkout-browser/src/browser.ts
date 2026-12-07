@@ -10,7 +10,7 @@
 import type { BrowserContext, Page } from 'playwright-core';
 
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -19,10 +19,17 @@ import { chromium } from 'playwright-core';
 
 import type { PaymentRoute, RouteProxy } from './route-proxy.ts';
 
+import { pemCertificates } from './route-proxy.ts';
+
+export { pemCertificates };
+
 const run = promisify(execFile);
 
 /** A CA bundle Chromium can't trust: the caller's mistake, not ours. */
 export class CaBundleError extends Error {}
+
+/** The request can't be done in the browser's current state: nothing has changed. */
+export class ConflictError extends Error {}
 
 export interface RunResult {
   success: boolean;
@@ -30,13 +37,13 @@ export interface RunResult {
   error?: string;
 }
 
-/** Each certificate in a PEM bundle. */
-export function pemCertificates(bundle: string): string[] {
-  return bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+/** SHA-256 of the certificate's DER, lower-case hex: what the worker can compute for itself. */
+export function caFingerprint(pem: string): string {
+  return new X509Certificate(pem).fingerprint256.replaceAll(':', '').toLowerCase();
 }
 
-const fingerprint = (pem: string) =>
-  createHash('sha256').update(pem.replace(/\s+/g, '')).digest('hex').slice(0, 16);
+// certutil nickname of a trusted CA.
+const nickname = (id: string) => `vgs-${id.slice(0, 16)}`;
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
   ...args: string[]
@@ -52,8 +59,12 @@ export interface BrowserOptions {
 
 export class CheckoutBrowser {
   readonly #o: BrowserOptions;
+  // Fingerprints of the CAs in Chromium's NSS database.
   readonly #trusted = new Set<string>();
   #ctx: BrowserContext | null = null;
+  #routed = false;
+  // Held until a script's promise settles, even after its timeout fired.
+  #running: Promise<void> | null = null;
 
   constructor(o: BrowserOptions) {
     this.#o = o;
@@ -71,19 +82,29 @@ export class CheckoutBrowser {
     return path.join(this.#o.home, 'profile');
   }
 
-  /** Adds a bundle's certificates to Chromium's trust store; whether any was new. */
-  async #trust(bundle: string): Promise<boolean> {
+  /** The bundle's certificates that Chromium doesn't trust yet. */
+  #untrusted(bundle: string): { pem: string; id: string }[] {
     const certs = pemCertificates(bundle);
     if (certs.length === 0) throw new CaBundleError('No certificate in the CA bundle');
+    try {
+      return certs
+        .map((pem) => ({ pem, id: caFingerprint(pem) }))
+        .filter(({ id }) => !this.#trusted.has(id));
+    } catch {
+      throw new CaBundleError('A certificate in the CA bundle could not be read');
+    }
+  }
+
+  /** Adds a bundle's certificates to Chromium's trust store; whether any was new. */
+  async #trust(bundle: string): Promise<boolean> {
+    const fresh = this.#untrusted(bundle);
     let added = false;
     await fs.mkdir(path.join(this.#o.home, '.pki', 'nssdb'), { recursive: true });
     await run('certutil', ['-d', this.#nssdb, '-N', '--empty-password']).catch(() => {
       // Already created.
     });
-    for (const pem of certs) {
-      const id = fingerprint(pem);
-      if (this.#trusted.has(id)) continue;
-      const file = path.join(this.#o.home, `ca-${id}.pem`);
+    for (const { pem, id } of fresh) {
+      const file = path.join(this.#o.home, `ca-${id.slice(0, 16)}.pem`);
       try {
         await fs.writeFile(file, pem);
         await run('certutil', [
@@ -93,7 +114,7 @@ export class CheckoutBrowser {
           '-t',
           'C,,',
           '-n',
-          `vgs-${id}`,
+          nickname(id),
           '-i',
           file
         ]);
@@ -118,6 +139,18 @@ export class CheckoutBrowser {
       viewport: { width: 1280, height: 900 },
       locale: 'en-US'
     });
+    // certutil -A can fail without saying so; find out now, not at payment.
+    try {
+      // With nothing trusted there is no database to list.
+      const { stdout } =
+        this.#trusted.size > 0 ? await run('certutil', ['-d', this.#nssdb, '-L']) : { stdout: '' };
+      for (const id of this.#trusted) {
+        if (!stdout.includes(nickname(id))) throw new Error('A CA is missing from the trust store');
+      }
+    } catch (err) {
+      await ctx.close().catch(() => {});
+      throw err;
+    }
     if (ctx.pages().length === 0) await ctx.newPage();
     return ctx;
   }
@@ -133,12 +166,22 @@ export class CheckoutBrowser {
   async run(code: string, args: unknown, timeoutSec = 60): Promise<RunResult> {
     const ctx = this.#ctx;
     if (!ctx) return { success: false, error: 'The browser is not open' };
+    if (this.#running) throw new ConflictError('A script is still running');
     let timer: NodeJS.Timeout | undefined;
     try {
       const fn = new AsyncFunction('page', 'context', 'ARGS', code);
       const page = ctx.pages()[0] ?? (await ctx.newPage());
+      const work = fn(page, ctx, args ?? {});
+      const lock = work.then(
+        () => {},
+        () => {}
+      );
+      this.#running = lock;
+      void lock.then(() => {
+        if (this.#running === lock) this.#running = null;
+      });
       const result = await Promise.race([
-        fn(page, ctx, args ?? {}),
+        work,
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error(`Timed out after ${timeoutSec}s`)),
@@ -155,15 +198,27 @@ export class CheckoutBrowser {
   }
 
   /**
-   * Sends the session's hosts through VGS. Restarts the browser on the same
-   * profile only when the session's CA is new to it.
+   * Sends the session's hosts through VGS, once per browser life. The route is
+   * checked before anything else, so a bad one changes nothing. Restarts the
+   * browser on the same profile only when the session's CA is new to it, and
+   * not at all with `noRestart` (a restart reloads the page and loses what was
+   * typed). `trustedCas` lets the caller compare against the session's CA.
    */
-  async route(route: PaymentRoute): Promise<{ restarted: boolean }> {
+  async route(
+    route: PaymentRoute,
+    opts: { noRestart?: boolean } = {}
+  ): Promise<{ restarted: boolean; trustedCas: string[] }> {
     if (!this.#ctx) throw new Error('The browser is not open');
+    this.#o.proxy.checkRoute(route);
+    if (this.#routed) throw new ConflictError('A payment route was already set');
+    if (opts.noRestart && this.#untrusted(route.caBundle).length > 0) {
+      throw new ConflictError('The route needs a CA the browser does not trust');
+    }
     const restarted = await this.#trust(route.caBundle);
     if (restarted) await this.#restart();
     this.#o.proxy.setRoute(route);
-    return { restarted };
+    this.#routed = true;
+    return { restarted, trustedCas: [...this.#trusted] };
   }
 
   unroute(): void {
@@ -197,5 +252,6 @@ export class CheckoutBrowser {
     await fs.rm(this.#profile, { recursive: true, force: true });
     await fs.rm(path.join(this.#o.home, '.pki', 'nssdb'), { recursive: true, force: true });
     this.#trusted.clear();
+    this.#routed = false;
   }
 }

@@ -5,7 +5,7 @@ import tls from 'node:tls';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { isPrivateAddress, RouteProxy } from './route-proxy.ts';
+import { isPrivateAddress, RouteError, RouteProxy } from './route-proxy.ts';
 import { fakeVgsProxy, listen, PAY_HOST, paymentServer, testCa } from './test-fixtures.ts';
 
 /** Opens a CONNECT tunnel through the proxy; the proxy's status line and the socket. */
@@ -142,6 +142,42 @@ describe('RouteProxy', () => {
     vgs.server.close();
   });
 
+  it('trusts a proxy certificate that chains to a public root, not only the session CA', async () => {
+    // The roots option stands in for the public roots, which a test can't add a CA to.
+    const pub = testCa();
+    const vgs = fakeVgsProxy({ user: 'RS1', pass: 'x', payPort, tlsCert: pub });
+    const vgsPort = await listen(vgs.server);
+    const proxy = new RouteProxy({ allowPrivate: true, roots: [pub.ca] });
+    const port = await proxy.listen();
+    proxy.setRoute({
+      proxyUrl: `https://RS1:x@127.0.0.1:${vgsPort}`,
+      caBundle: ca.ca,
+      hosts: [PAY_HOST]
+    });
+    expect((await tunnel(port, `${PAY_HOST}:443`)).status).toBe(200);
+    fs.rmSync(pub.dir, { recursive: true, force: true });
+    await proxy.close();
+    vgs.server.close();
+  });
+
+  it('cuts open direct tunnels to a host once it is routed', async () => {
+    const proxy = new RouteProxy({
+      allowPrivate: true,
+      plainProxy: true,
+      lookup: async () => '127.0.0.1'
+    });
+    const port = await proxy.listen();
+    const routed = await tunnel(port, `${PAY_HOST}:${payPort}`);
+    const other = await tunnel(port, `other.example.com:${payPort}`);
+    expect([routed.status, other.status]).toEqual([200, 200]);
+    const closed = new Promise((resolve) => routed.sock.once('close', resolve));
+    proxy.setRoute({ proxyUrl: 'http://RS1:x@127.0.0.1:1', caBundle: ca.ca, hosts: [PAY_HOST] });
+    await closed;
+    expect(other.sock.destroyed).toBe(false);
+    other.sock.destroy();
+    await proxy.close();
+  });
+
   it('answers 502 when VGS refuses the tunnel, and goes direct again once the route is cleared', async () => {
     const vgs = vgsHttp();
     const vgsPort = await listen(vgs.server);
@@ -185,6 +221,35 @@ describe('RouteProxy', () => {
     });
     expect(status).toBe(403);
     await proxy.close();
+  });
+});
+
+describe('RouteProxy checkRoute', () => {
+  const good = {
+    proxyUrl: 'https://RS1:s3cret@vgs.example:8443',
+    caBundle: ca.ca,
+    hosts: [PAY_HOST]
+  };
+
+  it('accepts a complete route', () => {
+    expect(() => new RouteProxy().checkRoute(good)).not.toThrow();
+  });
+
+  it.each([
+    ['not a URL', { proxyUrl: 'nope' }],
+    ['no login', { proxyUrl: 'https://vgs.example:8443' }],
+    ['no hosts', { hosts: [] }],
+    ['too many hosts', { hosts: Array.from({ length: 21 }, (_, i) => `h${i}.example.com`) }],
+    ['a host that is not a name', { hosts: ['pay.example.com/path'] }],
+    ['no certificate', { caBundle: 'nothing' }],
+    [
+      'an unparsable certificate',
+      { caBundle: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----' }
+    ]
+  ])('refuses %s without echoing the login', (_name, change) => {
+    const attempt = () => new RouteProxy().checkRoute({ ...good, ...change });
+    expect(attempt).toThrow(RouteError);
+    expect(attempt).not.toThrow('s3cret');
   });
 });
 

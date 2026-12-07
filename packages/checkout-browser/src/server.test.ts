@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CheckoutBrowser } from './browser.ts';
 
-import { CaBundleError } from './browser.ts';
+import { CaBundleError, ConflictError } from './browser.ts';
+import { RouteError } from './route-proxy.ts';
 import { controlServer } from './server.ts';
 
 const TOKEN = 'x'.repeat(40);
@@ -19,12 +20,15 @@ function fakeBrowser() {
       b.open = true;
     },
     async run(code: string, args: unknown, timeout: number) {
+      if (code === 'busy') throw new ConflictError('A script is still running');
       calls.push(['run', code, args, timeout]);
       return { success: true, result: 1 };
     },
-    async route(r: { caBundle: string }) {
+    async route(r: { caBundle: string }, opts: { noRestart?: boolean }) {
       if (r.caBundle === 'BAD') throw new CaBundleError('No certificate in the CA bundle');
-      calls.push(['route', r]);
+      if (r.caBundle === 'INVALID') throw new RouteError('A route needs 1 to 20 hosts');
+      if (r.caBundle === 'NEW' && opts.noRestart) throw new ConflictError('The route needs a CA');
+      calls.push(['route', r, opts]);
       return { restarted: false };
     },
     unroute() {
@@ -89,10 +93,28 @@ describe('control server', () => {
     expect(calls).toEqual([
       ['start', ['PEM']],
       ['run', 'return 1', { a: 1 }, 300],
-      ['route', route],
+      ['route', route, { noRestart: false }],
       ['unroute'],
       ['close']
     ]);
+  });
+
+  it('answers 409 for a busy browser and a route that needs a restart, 400 for a refused route', async () => {
+    const { call } = await serve();
+    await call('POST', '/browser', {});
+    expect((await call('POST', '/browser/run', { code: 'busy' })).status).toBe(409);
+    const route = { proxyUrl: 'https://RS1:s@h', hosts: ['h'] };
+    expect(
+      (await call('PUT', '/browser/payment-route', { ...route, caBundle: 'NEW', noRestart: true }))
+        .status
+    ).toBe(409);
+    expect(
+      (await call('PUT', '/browser/payment-route', { ...route, caBundle: 'NEW', noRestart: 'yes' }))
+        .status
+    ).toBe(400);
+    expect(
+      (await call('PUT', '/browser/payment-route', { ...route, caBundle: 'INVALID' })).status
+    ).toBe(400);
   });
 
   it('refuses malformed requests without echoing them', async () => {
