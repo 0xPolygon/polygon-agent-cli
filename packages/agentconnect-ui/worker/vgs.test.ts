@@ -267,6 +267,35 @@ describe('reading and revoking', () => {
     expect(api()[0]!.url).toBe('https://sandbox.vgsapi.com/reveal-sessions/RS123');
   });
 
+  it("reads a reveal count VGS didn't give, or gave oddly, as unknown rather than 0", async () => {
+    const { vgs } = fakeVgs([
+      { status: 200, body: { data: { attributes: { state: 'revoked' } } } },
+      { status: 200, body: { data: { attributes: { reveal_count: '1' } } } },
+      { status: 200, body: { data: { attributes: { reveal_count: 0 } } } }
+    ]);
+    expect((await vgs.getRevealSession('a'))?.revealCount).toBeNull();
+    expect((await vgs.getRevealSession('b'))?.revealCount).toBeNull();
+    expect((await vgs.getRevealSession('c'))?.revealCount).toBe(0);
+  });
+
+  it('gives every call a time limit, so a hung VGS cannot hold a payment', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const vgs = new Vgs({
+      clientId: 'sa-timeout',
+      clientSecret: 's',
+      vaultId: 'tntABC',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init?.signal);
+        return String(input) === AUTH
+          ? Response.json({ access_token: 't', expires_in: 1200 })
+          : Response.json({ data: { attributes: {} } });
+      }) as typeof fetch
+    });
+    await vgs.getRevealSession('RS1');
+    expect(signals).toHaveLength(2);
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+  });
+
   it('revokes, and a session VGS no longer has counts as revoked', async () => {
     const { vgs, api } = fakeVgs([{ status: 204 }, { status: 404 }]);
     await vgs.revokeRevealSession('RS123');
