@@ -91,6 +91,12 @@ Read `packages/agentconnect-ui/worker/index.ts` first; it routes everything.
   connecting asks for an allowance, and whether its spends wait for the owner's approval. A client
   is matched to a profile by `profileForClient` there (configured client ids first, then redirect
   URIs); give a client different rules through a profile, not by special-casing tools.
+- **Why browser checkouts run in our own container** (`worker/browser-checkout.ts`,
+  `checkout-browser-host.ts`, `packages/checkout-browser`): agents like ChatGPT have no browser, and a
+  hosted one we don't control can't be given a card safely. Each checkout gets its own Chromium
+  container behind a Durable Object that holds the only copy of the container's control token. The
+  tools appear only where the `CHECKOUT_BROWSER` binding exists (staging), and for now only browse:
+  they never pay. Agent input reaches the browser's scripts as JSON data, never as code.
 - **Why a money-moving connection gets its own key in its own Durable Object**
   (`worker/money/agent-key.ts`): the blast radius of any one connection is its own allowance, and
   the object serialises requests so a nonce or transfer record can't race. Allowance planning

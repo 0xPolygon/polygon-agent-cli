@@ -341,6 +341,78 @@ describe('MCP money tools', () => {
   });
 });
 
+describe('MCP browser checkout tools', () => {
+  const BROWSER = [
+    'start_browser_checkout',
+    'browser_look',
+    'browser_click',
+    'browser_type',
+    'browser_select',
+    'browser_press',
+    'browser_scroll',
+    'browser_open',
+    'cancel_browser_checkout'
+  ];
+  const withBrowsers = (): Env => ({
+    ...env(),
+    CHECKOUT_BROWSER: {} as DurableObjectNamespace,
+    OAUTH_KV: {} as KVNamespace,
+    CREDENTIALS_KEY: 'test-credentials-key'
+  });
+  const names = async (e: Env, props: McpProps) =>
+    (
+      (await rpc(e, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, props)).body as {
+        result: { tools: { name: string }[] };
+      }
+    ).result.tools.map((t) => t.name);
+
+  it('hides them without the checkout browsers, and refuses a call by name', async () => {
+    expect(await names(env(), { ...OWNER, keyId: 'k1' })).not.toContain('start_browser_checkout');
+    const { body } = await rpc(
+      env(),
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'start_browser_checkout', arguments: {} }
+      },
+      { ...OWNER, keyId: 'k1' }
+    );
+    expect(body).toMatchObject({ error: { code: -32602 } });
+  });
+
+  it('lists them for standard and ChatGPT connections, with or without an allowance', async () => {
+    for (const props of [OWNER, { ...OWNER, keyId: 'k1' }, OPENAI, { ...OPENAI, keyId: 'k1' }]) {
+      expect(await names(withBrowsers(), props)).toEqual(expect.arrayContaining(BROWSER));
+    }
+  });
+
+  it('never lists them for Muse', async () => {
+    const listed = await names(withBrowsers(), { ...MUSE, keyId: 'k1' });
+    expect(listed.filter((n) => BROWSER.includes(n))).toEqual([]);
+  });
+
+  it('tells the agent what to do at the payment step, only where it can browse', async () => {
+    const instructions = async (e: Env) =>
+      (
+        (await rpc(e, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, OWNER)).body as {
+          result: { instructions: string };
+        }
+      ).result.instructions;
+    expect(await instructions(withBrowsers())).toMatch(/isn't available yet/);
+    expect(await instructions(env())).not.toMatch(/browser_click/);
+  });
+
+  it("returns a checkout's refusal as a tool error the agent can read", async () => {
+    const r = await call(withBrowsers(), 'start_browser_checkout', OWNER, {
+      product_url: 'ftp://shop.example',
+      description: 'x'
+    });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toMatch(/http/);
+  });
+});
+
 describe('MCP malformed messages', () => {
   it('answers an envelope without a method with Invalid Request, under its id', async () => {
     const { status, body } = await rpc(env(), { jsonrpc: '2.0', id: 7 });
