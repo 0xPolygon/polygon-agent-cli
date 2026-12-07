@@ -16,6 +16,8 @@ on:
       - 'packages/agent-shared/**'
       # The site serves the skill, at /skill.md among others, and its index.
       - 'skills/**'
+      # Staging's checkout browsers run this image, built on deploy.
+      - 'packages/checkout-browser/**'
       - '.github/workflows/deploy-agentconnect-ui.yml'
   workflow_dispatch:
     inputs:
