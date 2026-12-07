@@ -60,17 +60,22 @@ export const BROWSER_TOOLS = [
   'cancel_browser_checkout'
 ] as const;
 
+// Paying at a store from a browser checkout: listed only with the browsers, a
+// key (the owner's approval lives in it) and the card and VGS set up. Every
+// payment waits for the owner, on every profile.
+export const BROWSER_PAY_TOOLS = ['pay_browser_checkout', 'browser_checkout_status'] as const;
+
 // Only where the owner approves each spend: several approved at once.
 const BUNDLE = ['propose_bundle'] as const;
 
 export const PROFILES: Record<Profile, ProfilePolicy> = {
   standard: {
-    tools: [...READ, ...MONEY, ...BROWSER_TOOLS],
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS],
     movesMoney: true,
     ownerApproves: false
   },
   openai: {
-    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BUNDLE],
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS, ...BUNDLE],
     movesMoney: true,
     ownerApproves: true
   },

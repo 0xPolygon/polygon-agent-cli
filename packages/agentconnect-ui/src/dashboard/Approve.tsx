@@ -114,7 +114,9 @@ const ActionSchema = z.looseObject({
   expiresAt: z.string(),
   // It runs from the owner's wallet: approving needs a sign-in on this page.
   ownerSignIn: z.boolean().optional(),
-  error: z.looseObject({ error: z.string() }).optional()
+  error: z.looseObject({ error: z.string(), code: z.string().optional() }).optional(),
+  // A card payment's outcome line (order number, the store's message).
+  result: z.looseObject({ message: z.string().optional() }).optional().catch(undefined)
 });
 export type Action = z.infer<typeof ActionSchema>;
 
@@ -230,6 +232,8 @@ export function Approve({ finishing = false }: { finishing?: boolean }) {
               status={action.status}
               appName={action.appName}
               failure={action.status === 'failed' ? action.error?.error : undefined}
+              unconfirmed={action.error?.code === 'payment_unconfirmed'}
+              outcome={action.status === 'done' ? action.result?.message : undefined}
             />
           )}
         </>

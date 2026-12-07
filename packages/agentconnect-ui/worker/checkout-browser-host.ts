@@ -18,6 +18,16 @@ const PlaywrightResult = z.object({
 export type PlaywrightResult = z.infer<typeof PlaywrightResult>;
 
 const OpenBody = z.object({ caBundles: z.array(z.string()).optional() });
+const ClaimBody = z.object({ actionId: z.string().min(1) });
+const HoldBody = z.object({ actionId: z.string().min(1) });
+// The container's answer to a payment route: the CAs its browser trusts, by fingerprint.
+const RouteResult = z.object({ restarted: z.boolean(), trustedCas: z.array(z.string()) });
+
+export interface PaymentRoute {
+  proxyUrl: string;
+  caBundle: string;
+  hosts: string[];
+}
 
 const PORT = 8080;
 // How long the container gets to answer its health check after starting.
@@ -25,10 +35,14 @@ const START_MS = 60_000;
 // Idle time before the object stops the container, whatever the browser does.
 const IDLE_MS = 15 * 60_000;
 const TOKEN = 'token';
+const PAYMENT = 'payment';
+const ROUTED = 'routed';
+const HOLD = 'hold';
 
 interface HostStorage {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<unknown>;
   deleteAll(): Promise<void>;
   setAlarm(time: number): Promise<void>;
   deleteAlarm(): Promise<void>;
@@ -37,6 +51,16 @@ interface HostStorage {
 interface HostState {
   storage: HostStorage;
   container?: Container;
+}
+
+/** The object or its container refused (a status the caller may act on). */
+export class BrowserHostError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
 }
 
 /** The browser has closed (idle, closed, or its container stopped): a new checkout is needed. */
@@ -52,6 +76,8 @@ const json = (status: number, body?: unknown) =>
 export class CheckoutBrowserHost {
   private readonly storage: HostStorage;
   private readonly container: Container | undefined;
+  // Browsing scripts on their way to the container: a hold waits for them.
+  private readonly browsing = new Set<Promise<unknown>>();
 
   constructor(state: HostState) {
     this.storage = state.storage;
@@ -109,6 +135,13 @@ export class CheckoutBrowserHost {
     return started;
   }
 
+  // A call to the container's control API; it counts as activity.
+  private async forward(method: string, path: string, body?: unknown): Promise<Response> {
+    const res = await this.control(method, path, body);
+    if (res.status !== 410) await this.storage.setAlarm(Date.now() + IDLE_MS);
+    return res;
+  }
+
   private async close(): Promise<void> {
     await this.control('DELETE', '/browser').catch(() => {});
     if (this.container?.running) await this.container.destroy().catch(() => {});
@@ -116,10 +149,72 @@ export class CheckoutBrowserHost {
     await this.storage.deleteAll();
   }
 
+  // The page is held still from the moment a payment is asked for until it
+  // ends: no browsing script runs, so nothing can change what the owner
+  // approves. The first hold wins (reads and writes with no other I/O between
+  // them are atomic under the object's input gate), and it waits for scripts
+  // already on their way to the container, which the container's own run lock
+  // then finishes before the payment's first probe.
+  private async hold(): Promise<Response> {
+    if (!(await this.storage.get<string>(TOKEN)))
+      return json(410, { error: 'The browser has closed' });
+    if (
+      (await this.storage.get(PAYMENT)) !== undefined ||
+      (await this.storage.get(HOLD)) !== undefined
+    ) {
+      return json(409, { error: 'Another payment request already holds the page' });
+    }
+    await this.storage.put(HOLD, {});
+    await Promise.allSettled([...this.browsing]);
+    return json(204);
+  }
+
+  // Ties the hold to the owner's approval: only that approval can claim it.
+  private async bind(actionId: string): Promise<Response> {
+    const hold = await this.storage.get<{ actionId?: string }>(HOLD);
+    if (!hold || hold.actionId !== undefined || (await this.storage.get(PAYMENT)) !== undefined) {
+      return json(409, { error: 'There is no open hold to bind' });
+    }
+    await this.storage.put(HOLD, { actionId });
+    return json(204);
+  }
+
+  // Gives the page back, e.g. when the agent's request to pay was refused. A
+  // claimed payment can't be released.
+  private async release(): Promise<Response> {
+    if ((await this.storage.get(PAYMENT)) !== undefined) {
+      return json(409, { error: 'A payment is in progress' });
+    }
+    await this.storage.delete(HOLD);
+    return json(204);
+  }
+
+  // The one serialisation point for paying: the first claim wins, and only by
+  // the approval the hold was bound to. The read and the write have no other
+  // I/O between them, so the object's input gate makes them atomic. The claim
+  // lasts until the object is closed.
+  private async claim(actionId: string): Promise<Response> {
+    if (!(await this.storage.get<string>(TOKEN)))
+      return json(410, { error: 'The browser has closed' });
+    const existing = await this.storage.get<{ actionId: string }>(PAYMENT);
+    if (existing) return json(409, { error: 'A payment was already claimed' });
+    const hold = await this.storage.get<{ actionId?: string }>(HOLD);
+    if (!hold || hold.actionId !== actionId) {
+      return json(409, { error: 'This approval does not hold the page' });
+    }
+    await this.storage.put(PAYMENT, { actionId, claimedAt: Date.now() });
+    return json(204);
+  }
+
   /**
    *   POST   /open           {caBundles?}            start the container and its browser
-   *   POST   /run            {code, args, timeoutSec} run one of the worker's scripts
-   *   PUT    /payment-route  {proxyUrl, caBundle, hosts}
+   *   POST   /hold           hold the page for a payment; 409 if held or claimed
+   *   PUT    /hold           {actionId}              bind the hold to the owner's approval, once
+   *   DELETE /hold           give the page back; 409 once claimed
+   *   POST   /payment/claim  {actionId}              the one claim to pay, by the bound approval; 409 if taken
+   *   POST   /run            {code, args, timeoutSec, payment?} run one of the worker's scripts;
+   *                          409 while the page is held or claimed, unless it is the payment's own
+   *   PUT    /payment-route  {proxyUrl, caBundle, hosts, noRestart?}  claimed payments only, once
    *   DELETE /payment-route
    *   POST   /close
    */
@@ -133,18 +228,54 @@ export class CheckoutBrowserHost {
       case 'POST /close':
         await this.close();
         return json(204);
-      case 'POST /run':
-      case 'PUT /payment-route':
-      case 'DELETE /payment-route': {
-        const path = route === 'POST /run' ? '/browser/run' : '/browser/payment-route';
-        const res = await this.control(
-          request.method,
-          path,
-          request.method === 'DELETE' ? undefined : data
-        );
-        if (res.status !== 410) await this.storage.setAlarm(Date.now() + IDLE_MS);
+      case 'POST /hold':
+        return this.hold();
+      case 'PUT /hold': {
+        const bound = HoldBody.safeParse(data);
+        return bound.success
+          ? this.bind(bound.data.actionId)
+          : json(400, { error: 'actionId is required' });
+      }
+      case 'DELETE /hold':
+        return this.release();
+      case 'POST /payment/claim': {
+        const claim = ClaimBody.safeParse(data);
+        return claim.success
+          ? this.claim(claim.data.actionId)
+          : json(400, { error: 'actionId is required' });
+      }
+      case 'POST /run': {
+        const { payment, ...script } = z
+          .looseObject({ payment: z.boolean().optional() })
+          .parse(data);
+        const locked =
+          (await this.storage.get(HOLD)) !== undefined ||
+          (await this.storage.get(PAYMENT)) !== undefined;
+        // Nothing but the payment's own scripts may touch the page once it is held.
+        if (locked !== (payment === true)) {
+          return json(409, {
+            error: locked ? 'The page is held for a payment' : 'No payment is held'
+          });
+        }
+        const sent = this.forward('POST', '/browser/run', script);
+        // Added before anything else runs, so a hold that follows waits for it.
+        if (!locked) {
+          this.browsing.add(sent);
+          void sent.finally(() => this.browsing.delete(sent)).catch(() => {});
+        }
+        return sent;
+      }
+      case 'PUT /payment-route': {
+        if ((await this.storage.get(PAYMENT)) === undefined) {
+          return json(409, { error: 'No payment is claimed' });
+        }
+        if (await this.storage.get(ROUTED)) return json(409, { error: 'A route was already set' });
+        const res = await this.forward('PUT', '/browser/payment-route', data);
+        if (res.ok) await this.storage.put(ROUTED, true);
         return res;
       }
+      case 'DELETE /payment-route':
+        return this.forward('DELETE', '/browser/payment-route');
       default:
         return json(404);
     }
@@ -175,7 +306,8 @@ export class ContainerBrowsers {
     if (!res.ok) {
       // The control API never echoes what it was sent: its message is safe to keep.
       const err = z.object({ error: z.string() }).safeParse(await res.json().catch(() => null));
-      throw new Error(
+      throw new BrowserHostError(
+        res.status,
         `Checkout browser ${method} ${path} failed: ${res.status} ${err.data?.error ?? ''}`
       );
     }
@@ -191,10 +323,60 @@ export class ContainerBrowsers {
   }
 
   /** Runs one of the worker's fixed scripts; `args` reach it as data, never as code. */
-  run(id: string, code: string, args: unknown, timeoutSec = 60): Promise<PlaywrightResult> {
-    return this.call(id, 'POST', '/run', { code, args: args ?? {}, timeoutSec }).then((res) =>
-      PlaywrightResult.parse(res)
+  run(
+    id: string,
+    code: string,
+    args: unknown,
+    timeoutSec = 60,
+    opts: { payment?: boolean } = {}
+  ): Promise<PlaywrightResult> {
+    return this.call(id, 'POST', '/run', {
+      code,
+      args: args ?? {},
+      timeoutSec,
+      ...(opts.payment ? { payment: true } : {})
+    }).then((res) => PlaywrightResult.parse(res));
+  }
+
+  /** Holds the page still for a payment: a BrowserHostError 409 if it already is. */
+  async hold(id: string): Promise<void> {
+    await this.call(id, 'POST', '/hold');
+  }
+
+  /** Ties the hold to the owner's approval, which alone can then claim it. */
+  async bindApproval(id: string, actionId: string): Promise<void> {
+    await this.call(id, 'PUT', '/hold', { actionId });
+  }
+
+  /** Gives the page back to the agent (refused before a claim only). */
+  async release(id: string): Promise<void> {
+    await this.call(id, 'DELETE', '/hold');
+  }
+
+  /** The one claim to pay in this browser, by the bound approval: false if refused. */
+  async claim(id: string, actionId: string): Promise<boolean> {
+    try {
+      await this.call(id, 'POST', '/payment/claim', { actionId });
+      return true;
+    } catch (err) {
+      if (err instanceof BrowserHostError && err.status === 409) return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Sends the payment hosts through the session's proxy, never restarting the
+   * browser (that would reload the page). A BrowserHostError 409 means the
+   * browser doesn't trust the session's CA.
+   */
+  async setRoute(id: string, route: PaymentRoute): Promise<{ trustedCas: string[] }> {
+    return RouteResult.parse(
+      await this.call(id, 'PUT', '/payment-route', { ...route, noRestart: true })
     );
+  }
+
+  async clearRoute(id: string): Promise<void> {
+    await this.call(id, 'DELETE', '/payment-route');
   }
 
   async close(id: string): Promise<void> {
