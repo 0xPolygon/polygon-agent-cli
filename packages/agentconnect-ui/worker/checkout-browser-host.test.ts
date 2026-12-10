@@ -137,12 +137,20 @@ describe('CheckoutBrowserHost', () => {
     expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(410);
   });
 
-  it('stops the container when it sits idle', async () => {
+  it('stays up while waiting, and stops the container once idle for 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { container } = fakeContainer();
     const storage = fakeStorage();
     const host = new CheckoutBrowserHost({ storage, container });
     await call(host, 'POST', '/open', {});
+    // An owner taking 14 minutes to approve: each wake-up keeps the browser and re-arms.
+    vi.advanceTimersByTime(14 * 60_000);
     await host.alarm();
+    expect(container.running).toBe(true);
+    expect(storage.alarm).toBe(Date.now() + 30_000);
+    vi.advanceTimersByTime(61_000);
+    await host.alarm();
+    vi.useRealTimers();
     expect(container.running).toBe(false);
     expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(410);
   });
