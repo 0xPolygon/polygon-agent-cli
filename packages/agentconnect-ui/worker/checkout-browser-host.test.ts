@@ -90,7 +90,10 @@ describe('CheckoutBrowserHost', () => {
     const { container, seen, env } = fakeContainer({ healthyAfter: 2 });
     const storage = fakeStorage();
     const host = new CheckoutBrowserHost({ storage, container });
-    const res = await call(host, 'POST', '/open', { caBundles: ['PEM'] });
+    const res = await call(host, 'POST', '/open', {
+      caBundles: ['PEM'],
+      paymentHosts: ['pay.example.com']
+    });
     expect(res.status).toBe(201);
     expect(env().CONTROL_TOKEN).toMatch(/^[0-9a-f]{64}$/);
     expect(seen).toEqual([
@@ -98,7 +101,7 @@ describe('CheckoutBrowserHost', () => {
         method: 'POST',
         path: '/browser',
         auth: `Bearer ${env().CONTROL_TOKEN}`,
-        body: { caBundles: ['PEM'], idleSeconds: 900 }
+        body: { caBundles: ['PEM'], paymentHosts: ['pay.example.com'], idleSeconds: 900 }
       }
     ]);
     expect(storage.alarm).toBeGreaterThan(Date.now());
