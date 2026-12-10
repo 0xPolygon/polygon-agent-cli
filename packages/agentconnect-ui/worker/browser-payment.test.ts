@@ -74,12 +74,14 @@ function fakeKv() {
   const kv = {
     // Makes every write fail: the status record is only a mirror.
     failPuts: false,
+    // Reads answer from this copy while set: a KV read lagging a write from another location.
+    lagging: null as Map<string, string> | null,
     snapshot: () => new Map(data),
     restore: (to: Map<string, string>) => {
       data.clear();
       for (const [k, v] of to) data.set(k, v);
     },
-    get: async (k: string) => data.get(k) ?? null,
+    get: async (k: string) => (kv.lagging ?? data).get(k) ?? null,
     put: async (k: string, v: string) => {
       if (kv.failPuts) throw new Error('KV put failed');
       data.set(k, v);
@@ -522,7 +524,7 @@ describe('the page is held still while the owner decides', () => {
     const { id, request } = await t.awaiting();
     t.s.pages = [{ ...PAY_PAGE, url: 'https://shop.example/gift-cards/custom?amount=36.50' }];
     await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
-      code: 'upstream_error'
+      code: 'payment_failed'
     });
     expect(t.v.s.created).toEqual([]);
     expect(t.s.log).not.toContain('pay');
@@ -537,7 +539,7 @@ describe('the page is held still while the owner decides', () => {
     const { request } = await t.awaiting();
     t.s.pages = [{ ...PAY_PAGE, text: 'Total $99.00\nCard number Pay' }];
     await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
-      code: 'upstream_error'
+      code: 'payment_failed'
     });
     expect(t.v.s.created).toEqual([]);
   });
@@ -645,7 +647,7 @@ describe('paying once approved', () => {
       else t.s.trusted = ['00'.repeat(32)];
       const { id, request } = await t.awaiting();
       await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
-        code: 'upstream_error'
+        code: 'payment_failed'
       });
       expect(t.s.log).not.toContain('pay');
       expect(t.v.s.revoked).toEqual(['rs_1']);
@@ -671,7 +673,7 @@ describe('paying once approved', () => {
       throw new Error('VGS 500');
     };
     await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
-      code: 'upstream_error'
+      code: 'payment_failed'
     });
     expect(t.s.log.slice(-2)).toEqual(['clearRoute', 'close']);
     expect(await t.checkouts.status(id, null)).toMatchObject({ status: 'failed' });
@@ -700,7 +702,7 @@ describe('paying once approved', () => {
       t.v.s.revealCount = count;
       const b = await t.awaiting();
       await expect(t.checkouts.payApproved(b.request, 'a1')).rejects.toMatchObject({
-        code: status === 'failed' ? 'upstream_error' : 'payment_unconfirmed'
+        code: status === 'failed' ? 'payment_failed' : 'payment_unconfirmed'
       });
       expect(await t.checkouts.status(b.id, null)).toMatchObject({ status });
       expect(t.v.s.revoked).toEqual(['rs_1']);
@@ -715,7 +717,7 @@ describe('what the store answered', () => {
     t.s.afterPay = { ...PAY_PAGE, text: 'Your card was declined: Insufficient funds.' };
     const { id, request } = await t.awaiting();
     await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
-      code: 'upstream_error',
+      code: 'payment_failed',
       message: 'Your card was declined: Insufficient funds.'
     });
     expect(await t.checkouts.status(id, null)).toMatchObject({
@@ -745,7 +747,7 @@ describe('what the store answered', () => {
     never.v.s.revealCount = 0;
     const a = await never.awaiting();
     await expect(never.checkouts.payApproved(a.request, 'a1')).rejects.toMatchObject({
-      code: 'upstream_error',
+      code: 'payment_failed',
       message: expect.stringMatching(/never reached/)
     });
     expect(await never.checkouts.status(a.id, null)).toMatchObject({
@@ -820,6 +822,27 @@ describe('the status record only mirrors', () => {
     // A stale approval state arriving later changes nothing.
     t.a.s.state = 'failed';
     expect(await t.checkouts.status(id, t.a.approvals)).toMatchObject({ status: 'paid' });
+  });
+
+  it('keeps a declined payment failed, with the same reason from the store, when the status read lags', async () => {
+    const t = setup();
+    t.s.afterPay = { ...PAY_PAGE, text: 'Your card was declined: Do Not Honour.' };
+    const { id, request } = await t.awaiting();
+    // The status poll reads from a copy made before the payment began.
+    t.kv.lagging = t.kv.snapshot();
+    await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
+      code: 'payment_failed'
+    });
+    const error = { error: 'Your card was declined: Do Not Honour.', code: 'payment_failed' };
+    t.a.s.state = 'failed';
+    t.a.s.error = error;
+    // The lagging view can't show the write yet; what was written is checked once it catches up.
+    await t.checkouts.status(id, t.a.approvals);
+    t.kv.lagging = null;
+    expect(await t.checkouts.status(id, null)).toMatchObject({
+      status: 'failed',
+      message: error.error
+    });
   });
 
   it("reports an unconfirmed payment as unconfirmed even when the record is still 'awaiting'", async () => {

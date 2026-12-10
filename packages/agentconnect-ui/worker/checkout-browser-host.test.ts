@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   BrowserClosedError,
@@ -169,10 +169,18 @@ describe('CheckoutBrowserHost', () => {
       return { host, ...f };
     }
 
+    // Takes the hold a payment starts with; its id.
+    const hold = async (host: CheckoutBrowserHost) => {
+      const res = await call(host, 'POST', '/hold');
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { holdId: string }).holdId;
+    };
+
     // The hold a payment starts with, bound to the owner's approval.
     const held = async (host: CheckoutBrowserHost, actionId = 'a1') => {
-      expect((await call(host, 'POST', '/hold')).status).toBe(204);
-      expect((await call(host, 'PUT', '/hold', { actionId })).status).toBe(204);
+      const holdId = await hold(host);
+      expect((await call(host, 'PUT', '/hold', { holdId, actionId })).status).toBe(204);
+      return holdId;
     };
 
     it('gives the claim to the first caller only, and only to the approval the hold is bound to', async () => {
@@ -194,26 +202,65 @@ describe('CheckoutBrowserHost', () => {
 
     it('holds the page for one payment request at a time, and gives it back until claimed', async () => {
       const { host } = await opened();
-      expect((await call(host, 'POST', '/hold')).status).toBe(204);
+      const holdId = await hold(host);
       expect((await call(host, 'POST', '/hold')).status).toBe(409);
-      // Bound once: a second approval can't take over the hold.
-      expect((await call(host, 'PUT', '/hold', { actionId: 'a1' })).status).toBe(204);
-      expect((await call(host, 'PUT', '/hold', { actionId: 'a2' })).status).toBe(409);
-      expect((await call(host, 'DELETE', '/hold')).status).toBe(204);
+      // Bound once, and only by its own id: a second approval can't take over the hold.
+      expect((await call(host, 'PUT', '/hold', { holdId: 'other', actionId: 'a1' })).status).toBe(
+        409
+      );
+      expect((await call(host, 'PUT', '/hold', { holdId, actionId: 'a1' })).status).toBe(204);
+      expect((await call(host, 'PUT', '/hold', { holdId, actionId: 'a2' })).status).toBe(409);
+      expect((await call(host, 'DELETE', '/hold?holdId=other')).status).toBe(409);
+      expect((await call(host, 'DELETE', `/hold?holdId=${holdId}`)).status).toBe(204);
       expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(200);
-      await held(host, 'a3');
+      const claimed = await held(host, 'a3');
       await call(host, 'POST', '/payment/claim', { actionId: 'a3' });
-      expect((await call(host, 'DELETE', '/hold')).status).toBe(409);
+      expect((await call(host, 'DELETE', `/hold?holdId=${claimed}`)).status).toBe(409);
       expect((await call(host, 'POST', '/hold')).status).toBe(409);
+    });
+
+    describe('a hold whose request to pay died', () => {
+      afterEach(() => vi.useRealTimers());
+
+      it('is replaced once old enough with no approval bound, and not before', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const { host } = await opened();
+        const stale = await hold(host);
+        vi.advanceTimersByTime(60_000);
+        expect((await call(host, 'POST', '/hold')).status).toBe(409);
+        vi.advanceTimersByTime(61_000);
+        const fresh = await hold(host);
+        // The replacement is a fresh hold: fresh again, so refused again.
+        expect((await call(host, 'POST', '/hold')).status).toBe(409);
+        // The request that lost its hold, if still alive, can neither bind nor release the new one.
+        expect((await call(host, 'PUT', '/hold', { holdId: stale, actionId: 'a1' })).status).toBe(
+          409
+        );
+        expect((await call(host, 'DELETE', `/hold?holdId=${stale}`)).status).toBe(409);
+        expect((await call(host, 'PUT', '/hold', { holdId: fresh, actionId: 'a2' })).status).toBe(
+          204
+        );
+        expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(409);
+        expect((await call(host, 'POST', '/payment/claim', { actionId: 'a2' })).status).toBe(204);
+      });
+
+      it('is never replaced once an approval is bound, whatever its age', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const { host } = await opened();
+        await held(host);
+        vi.advanceTimersByTime(60 * 60_000);
+        expect((await call(host, 'POST', '/hold')).status).toBe(409);
+        expect((await call(host, 'POST', '/payment/claim', { actionId: 'a1' })).status).toBe(204);
+      });
     });
 
     it("refuses browsing scripts while held and once claimed, and the payment's own before", async () => {
       const { host, seen } = await opened();
       expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(409);
-      await call(host, 'POST', '/hold');
+      const holdId = await hold(host);
       expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
       expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(200);
-      await call(host, 'PUT', '/hold', { actionId: 'a1' });
+      await call(host, 'PUT', '/hold', { holdId, actionId: 'a1' });
       await call(host, 'POST', '/payment/claim', { actionId: 'a1' });
       expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
       expect((await call(host, 'POST', '/run', { code: 'x', payment: true })).status).toBe(200);
@@ -239,7 +286,7 @@ describe('CheckoutBrowserHost', () => {
       expect((await call(host, 'POST', '/run', { code: 'x' })).status).toBe(409);
       expect(granted).toBe(false);
       finish();
-      expect(await hold).toBe(204);
+      expect(await hold).toBe(200);
       expect((await running).status).toBe(200);
     });
 
@@ -282,9 +329,9 @@ describe('ContainerBrowsers', () => {
     const browsers = new ContainerBrowsers(ns);
     const id = await browsers.open();
     expect(await browsers.claim(id, 'a1')).toBe(false);
-    await browsers.hold(id);
+    const holdId = await browsers.hold(id);
     await expect(browsers.hold(id)).rejects.toMatchObject({ status: 409 });
-    await browsers.bindApproval(id, 'a1');
+    await browsers.bindApproval(id, holdId, 'a1');
     expect(await browsers.claim(id, 'a2')).toBe(false);
     expect(await browsers.claim(id, 'a1')).toBe(true);
     expect(await browsers.claim(id, 'a1')).toBe(false);

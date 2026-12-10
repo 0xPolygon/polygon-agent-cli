@@ -555,8 +555,9 @@ export class BrowserCheckouts {
     }
     // The browser's own object is the serialisation point: from here no browsing
     // script runs, so the page can't change between the checks, the approval and the payment.
+    let holdId: string;
     try {
-      await this.guard(c, () => this.browsers.hold(c.browserId));
+      holdId = await this.guard(c, () => this.browsers.hold(c.browserId));
     } catch (err) {
       if (err instanceof BrowserHostError && err.status === 409) {
         throw new BrowserCheckoutError(
@@ -611,7 +612,7 @@ export class BrowserCheckouts {
       });
       proposed = action.actionId;
       // Only this approval may claim the held page.
-      await this.guard(c, () => this.browsers.bindApproval(c.browserId, action.actionId));
+      await this.guard(c, () => this.browsers.bindApproval(c.browserId, holdId, action.actionId));
       const approval = { id: action.actionId, title: action.title, expiresAt: action.expiresAt };
       await this.set(c.id, {
         status: 'awaiting_approval',
@@ -625,7 +626,7 @@ export class BrowserCheckouts {
       return this.pending({ ...c, approval }, approvals);
     } catch (err) {
       // Nothing is going to be paid: give the page back, and don't leave an approval that could.
-      await this.browsers.release(c.browserId).catch(() => {});
+      await this.browsers.release(c.browserId, holdId).catch(() => {});
       if (proposed) await approvals.decline(proposed).catch(() => {});
       throw err;
     }
@@ -667,18 +668,23 @@ export class BrowserCheckouts {
         ...(paid.success && paid.data.orderNumber ? { orderNumber: paid.data.orderNumber } : {})
       });
     } else if (seen.status === 'failed') {
-      // Whatever the run left unsaid: a payment that began may have gone through.
+      // The payment's own outcomes are in the action record, so a lagging read
+      // of the status can't change them. Only a failure with neither code (a lost
+      // run, or a throw before the claim) is guessed from the status.
       const unconfirmed = seen.error?.code === 'payment_unconfirmed';
-      const began = unconfirmed || c.status === 'paying';
+      const refused = seen.error?.code === 'payment_failed';
+      const began = unconfirmed || (!refused && c.status === 'paying');
       await this.closeBrowser(c);
       await this.set(c.id, {
         status: began ? 'unconfirmed' : 'failed',
-        reason: unconfirmed ? 'no_confirmation' : 'approval_failed',
+        reason: unconfirmed ? 'no_confirmation' : refused ? 'payment_failed' : 'approval_failed',
         message: unconfirmed
           ? (seen.error?.error ?? UNCONFIRMED)
-          : began
-            ? "The payment began but its result was lost. Check the store's email before trying again."
-            : 'The approved payment could not start. Nothing was charged.'
+          : refused && seen.error?.error
+            ? seen.error.error
+            : began
+              ? "The payment began but its result was lost. Check the store's email before trying again."
+              : 'The approved payment could not start. Nothing was charged.'
       });
     }
     return this.find(c.id);
@@ -813,7 +819,7 @@ export class BrowserCheckouts {
     const reason = final.status === 'failed' ? final.reason : 'no_confirmation';
     await this.mirror(c.id, { status: final.status, reason, message: final.message });
     throw new MoneyError({
-      code: final.status === 'failed' ? 'upstream_error' : 'payment_unconfirmed',
+      code: final.status === 'failed' ? 'payment_failed' : 'payment_unconfirmed',
       message: final.message
     });
   }
