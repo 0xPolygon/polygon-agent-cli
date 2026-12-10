@@ -35,6 +35,11 @@ const PORT = 8080;
 const START_MS = 60_000;
 // Idle time before the object stops the container, whatever the browser does.
 const IDLE_MS = 15 * 60_000;
+// Cloudflare unloads an object nothing has called for about a minute, and its
+// container stops with it. While the browser is open the object wakes itself
+// this often, so an owner can take minutes to approve a payment.
+const KEEPALIVE_MS = 30_000;
+const IDLE_AT = 'idleAt';
 const TOKEN = 'token';
 const PAYMENT = 'payment';
 const ROUTED = 'routed';
@@ -130,7 +135,7 @@ export class CheckoutBrowserHost {
       }
       await new Promise((r) => setTimeout(r, 500));
     }
-    await this.storage.setAlarm(Date.now() + IDLE_MS);
+    await this.active();
     const started = await this.control('POST', '/browser', {
       caBundles,
       idleSeconds: IDLE_MS / 1000
@@ -142,8 +147,14 @@ export class CheckoutBrowserHost {
   // A call to the container's control API; it counts as activity.
   private async forward(method: string, path: string, body?: unknown): Promise<Response> {
     const res = await this.control(method, path, body);
-    if (res.status !== 410) await this.storage.setAlarm(Date.now() + IDLE_MS);
+    if (res.status !== 410) await this.active();
     return res;
+  }
+
+  // Activity: the browser closes IDLE_MS after the last of it.
+  private async active(): Promise<void> {
+    await this.storage.put(IDLE_AT, Date.now() + IDLE_MS);
+    await this.storage.setAlarm(Date.now() + KEEPALIVE_MS);
   }
 
   private async close(): Promise<void> {
@@ -297,9 +308,12 @@ export class CheckoutBrowserHost {
     }
   }
 
-  /** Idle: stop the container. */
+  /** Keeps the object loaded while the browser is open; stops the container once idle. */
   async alarm(): Promise<void> {
-    await this.close();
+    if (!(await this.storage.get<string>(TOKEN))) return;
+    const idleAt = await this.storage.get<number>(IDLE_AT);
+    if (idleAt === undefined || Date.now() >= idleAt) return this.close();
+    await this.storage.setAlarm(Date.now() + KEEPALIVE_MS);
   }
 }
 
