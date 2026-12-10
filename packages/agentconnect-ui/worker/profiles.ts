@@ -65,17 +65,22 @@ export const BROWSER_TOOLS = [
 // payment waits for the owner, on every profile.
 export const BROWSER_PAY_TOOLS = ['pay_browser_checkout', 'browser_checkout_status'] as const;
 
+// The owner's saved payment cards (payment-cards.ts): the agent can see which
+// card a purchase would use, and send the owner to add one. Never card details.
+// Listed only where the worker has the cards set up.
+export const CARD_TOOLS = ['list_payment_cards', 'add_payment_card'] as const;
+
 // Only where the owner approves each spend: several approved at once.
 const BUNDLE = ['propose_bundle'] as const;
 
 export const PROFILES: Record<Profile, ProfilePolicy> = {
   standard: {
-    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS],
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS, ...CARD_TOOLS],
     movesMoney: true,
     ownerApproves: false
   },
   openai: {
-    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS, ...BUNDLE],
+    tools: [...READ, ...MONEY, ...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS, ...CARD_TOOLS, ...BUNDLE],
     movesMoney: true,
     ownerApproves: true
   },

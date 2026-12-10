@@ -32,9 +32,11 @@ import {
   readSessionCookie
 } from './owner-session.ts';
 import { OwnerSignIn, ValidationError } from './owner-signin.ts';
+import { CardError, cardsConfigured, paymentCards } from './payment-cards.ts';
 import { policyOf, profileForClient } from './profiles.ts';
 import {
   ActionDecideBody,
+  AddCardBody,
   ConnectDecideBody,
   ConnectEmailFinishBody,
   ConnectEmailStartBody,
@@ -42,7 +44,8 @@ import {
   ConnectGoogleStartBody,
   EmailFinishBody,
   EmailStartBody,
-  GoogleFinishBody
+  GoogleFinishBody,
+  SetDefaultBody
 } from './schemas.ts';
 import { SealedKv } from './store.ts';
 
@@ -79,6 +82,11 @@ export interface Env {
   VGS_VAULT_ID?: string;
   VGS_CLIENT_ID?: string;
   VGS_CLIENT_SECRET?: string;
+  // VGS service account that may only create cards (scope cards:create): its
+  // short-lived tokens go to the owner's browser for the add-card form. Without
+  // it, saving cards is hidden.
+  VGS_COLLECT_CLIENT_ID?: string;
+  VGS_COLLECT_CLIENT_SECRET?: string;
   // Paying in a browser checkout (worker/browser-pay-config.ts), staging only:
   // the hand-vaulted card's aliases (JSON) and the stores it may be used at
   // with their payment hosts (JSON, store origin to hosts).
@@ -439,6 +447,65 @@ async function grantKeyId(
 }
 
 /**
+ * The owner's saved cards, for the dashboard's Connected cards tab. The card
+ * number never reaches this worker: the browser sends it to VGS and posts only
+ * the new card's id here. Only the owner signed in on this site may use it.
+ * Errors log codes only: a VGS answer can carry aliases.
+ */
+export async function handleCardsApi(req: Request, env: Env, path: string): Promise<Response> {
+  if (!cardsConfigured(env) || !env.AGENT_CERT_SECRET) {
+    return fail(503, 'cards_unavailable', 'Saving cards is not configured on this deployment');
+  }
+  try {
+    const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET);
+    if (!owner) return fail(401, 'unauthorized', 'Sign in to manage your cards');
+    const cards = paymentCards(env, owner.wallet);
+    if (!cards) return fail(503, 'cards_unavailable', 'Saving cards is not configured here');
+
+    if (path === '/api/cards') {
+      if (req.method === 'GET') {
+        return json({
+          cards: await cards.list(),
+          collect: { vaultId: env.VGS_VAULT_ID, environment: 'sandbox' }
+        });
+      }
+      if (req.method === 'POST') {
+        const { cardId } = parse(AddCardBody, await readBody(req));
+        const { card, created } = await cards.add(cardId);
+        return json({ card }, created ? 201 : 200);
+      }
+      return fail(405, 'method_not_allowed', 'Use GET or POST');
+    }
+    if (path === '/api/cards/token') {
+      if (req.method !== 'POST') return fail(405, 'method_not_allowed', 'Use POST');
+      return json(await cards.collectToken());
+    }
+    const m = /^\/api\/cards\/([^/]+)$/.exec(path);
+    if (m) {
+      let id: string;
+      try {
+        id = decodeURIComponent(m[1]);
+      } catch {
+        return fail(404, 'not_found', 'No such endpoint');
+      }
+      if (req.method === 'PATCH') {
+        parse(SetDefaultBody, await readBody(req));
+        return json({ cards: await cards.setDefault(id) });
+      }
+      if (req.method === 'DELETE') return json({ cards: await cards.remove(id) });
+      return fail(405, 'method_not_allowed', 'Use PATCH or DELETE');
+    }
+    return fail(404, 'not_found', 'No such endpoint');
+  } catch (err) {
+    if (err instanceof AuthError) return fail(401, err.code, err.message);
+    if (err instanceof ValidationError) return fail(400, 'invalid_request', err.message);
+    if (err instanceof CardError) return fail(err.status, err.code, err.message);
+    logError('Cards endpoint failed', { err });
+    return fail(500, 'internal_error', 'Something went wrong');
+  }
+}
+
+/**
  * An agent's request waiting for the owner (money/actions.ts): GET shows it,
  * POST {"approve"} answers it. Only the owner signed in on this site, and only
  * for a connection to their own wallet: the connection's key checks the wallet.
@@ -697,6 +764,8 @@ const app = {
       return handleAgentsApi(request, env, url.pathname);
     if (url.pathname === '/api/session' || url.pathname.startsWith('/api/session/'))
       return handleSessionApi(request, env, url.pathname);
+    if (url.pathname === '/api/cards' || url.pathname.startsWith('/api/cards/'))
+      return handleCardsApi(request, env, url.pathname);
     if (url.pathname.startsWith('/api/')) return fail(404, 'not_found', 'No such endpoint');
 
     if (!env.ASSETS) {

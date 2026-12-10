@@ -4,6 +4,8 @@ import type { Env } from './index.ts';
 import type { McpProps } from './mcp.ts';
 
 import { handleMcp } from './mcp.ts';
+import { registryKey } from './payment-cards.ts';
+import { SealedKv } from './store.ts';
 
 const WALLET = '0x00000000000000000000000000000000000000aa';
 
@@ -435,12 +437,17 @@ describe('MCP browser checkout tools', () => {
       expect(muse.filter((n) => PAY_TOOLS.includes(n))).toEqual([]);
     });
 
-    it('hides them without a key, the card config, VGS or the browsers, and refuses a call by name', async () => {
+    it("lists them without VGS_DEMO_CARD: the owner's cards decide at pay time", async () => {
       const noCard: Env = { ...withPay(), VGS_DEMO_CARD: undefined };
+      expect(await names(noCard, { ...OWNER, keyId: 'k1' })).toEqual(
+        expect.arrayContaining(PAY_TOOLS)
+      );
+    });
+
+    it('hides them without a key, VGS or the browsers, and refuses a call by name', async () => {
       const noVgs: Env = { ...withPay(), VGS_CLIENT_SECRET: undefined };
       for (const [e, props] of [
         [withPay(), OWNER],
-        [noCard, { ...OWNER, keyId: 'k1' }],
         [noVgs, { ...OWNER, keyId: 'k1' }],
         [env(), { ...OWNER, keyId: 'k1' }]
       ] as const) {
@@ -485,6 +492,101 @@ describe('MCP browser checkout tools', () => {
     });
     expect(r.isError).toBe(true);
     expect(r.content[0]?.text).toMatch(/http/);
+  });
+});
+
+describe('MCP payment card tools', () => {
+  const CARD_TOOLS = ['list_payment_cards', 'add_payment_card'];
+  const PAN_ALIAS = 'tok_secret_pan_alias';
+  const BIN = '543782';
+  const store = new Map<string, string>();
+  const kv = {
+    get: async (k: string) => store.get(k) ?? null,
+    put: async (k: string, v: string) => void store.set(k, v)
+  } as unknown as KVNamespace;
+  const withCards = (): Env => ({
+    ...env(),
+    OAUTH_KV: kv,
+    CREDENTIALS_KEY: 'test-credentials-key',
+    VGS_VAULT_ID: 'tnt',
+    VGS_CLIENT_ID: 'id',
+    VGS_CLIENT_SECRET: 'secret',
+    VGS_COLLECT_CLIENT_ID: 'cid',
+    VGS_COLLECT_CLIENT_SECRET: 'csecret'
+  });
+  const names = async (e: Env, props: McpProps) =>
+    (
+      (await rpc(e, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, props)).body as {
+        result: { tools: { name: string }[] };
+      }
+    ).result.tools.map((t) => t.name);
+
+  it('lists them for standard and ChatGPT connections, never for Muse', async () => {
+    for (const props of [OWNER, OPENAI]) {
+      expect(await names(withCards(), props)).toEqual(expect.arrayContaining(CARD_TOOLS));
+    }
+    const muse = await names(withCards(), { ...OWNER, profile: 'muse' });
+    expect(muse.filter((n) => CARD_TOOLS.includes(n))).toEqual([]);
+  });
+
+  it('hides them, and refuses a call by name, when the collect account is not set', async () => {
+    const e: Env = { ...withCards(), VGS_COLLECT_CLIENT_SECRET: undefined };
+    expect((await names(e, OWNER)).filter((n) => CARD_TOOLS.includes(n))).toEqual([]);
+    const { body } = await rpc(
+      e,
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'list_payment_cards', arguments: {} }
+      },
+      OWNER
+    );
+    expect(body).toMatchObject({ error: { code: -32602 } });
+  });
+
+  it('shows the agent the saved cards without the alias or BIN', async () => {
+    await new SealedKv(kv, 'test-credentials-key').put(registryKey(WALLET), {
+      cards: [
+        {
+          id: 'CRD1',
+          panAlias: PAN_ALIAS,
+          bin: BIN,
+          last4: '4574',
+          brand: 'MASTERCARD',
+          expMonth: 12,
+          expYear: 2099,
+          holder: 'Test Shopper',
+          createdAt: '2026-12-01T00:00:00.000Z'
+        }
+      ],
+      defaultId: 'CRD1'
+    });
+    const r = await call(withCards(), 'list_payment_cards');
+    expect(r.structuredContent).toEqual({
+      cards: [
+        {
+          brand: 'MASTERCARD',
+          last4: '4574',
+          expMonth: 12,
+          expYear: 2099,
+          default: true,
+          expired: false
+        }
+      ],
+      addCardUrl: 'https://agentconnect.test/?view=cards'
+    });
+    const raw = JSON.stringify(r);
+    expect(raw).not.toContain(PAN_ALIAS);
+    expect(raw).not.toContain(BIN);
+    expect(raw).not.toContain('CRD1');
+  });
+
+  it('gives the owner link to add a card', async () => {
+    const r = await call(withCards(), 'add_payment_card');
+    expect(r.structuredContent).toMatchObject({
+      addCardUrl: 'https://agentconnect.test/?view=cards'
+    });
   });
 });
 
