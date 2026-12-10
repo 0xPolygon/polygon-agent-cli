@@ -642,7 +642,7 @@ export class BrowserCheckouts {
       title: approval.title,
       approvalUrl: approvals.url(approval.id),
       expiresAt: approval.expiresAt,
-      next: 'Nothing has been charged yet. Show the owner approvalUrl so they can approve it, then call browser_checkout_status right away and keep calling it while it says awaiting_approval or paying.'
+      next: "Nothing has been charged yet. End your reply to the owner with approvalUrl on its own line, then wait. When they say they've answered it, call browser_checkout_status, and again while it says awaiting_approval or paying."
     };
   }
 
