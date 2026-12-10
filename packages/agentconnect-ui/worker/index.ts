@@ -79,6 +79,11 @@ export interface Env {
   VGS_VAULT_ID?: string;
   VGS_CLIENT_ID?: string;
   VGS_CLIENT_SECRET?: string;
+  // Paying in a browser checkout (worker/browser-pay-config.ts), staging only:
+  // the hand-vaulted card's aliases (JSON) and the stores it may be used at
+  // with their payment hosts (JSON, store origin to hosts).
+  VGS_DEMO_CARD?: string;
+  VGS_DEMO_STORES?: string;
   // The token OpenAI's plugin portal asks this domain to serve, to prove we own it.
   OPENAI_APPS_CHALLENGE?: string;
   // Caps MCP client registrations per address (wrangler.toml ratelimits).

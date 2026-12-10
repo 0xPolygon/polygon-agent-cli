@@ -155,9 +155,14 @@ export class CheckoutBrowser {
     return ctx;
   }
 
-  /** Starts the browser, trusting these CA bundles (the tenant's proxy CA). */
-  async start(caBundles: string[] = []): Promise<void> {
+  /**
+   * Starts the browser, trusting these CA bundles (the tenant's proxy CA).
+   * `paymentHosts` are refused until a route covers them, so the agent can't
+   * pay on its own; a bad list throws before anything starts.
+   */
+  async start(caBundles: string[] = [], opts: { paymentHosts?: string[] } = {}): Promise<void> {
     if (this.#ctx) throw new Error('The browser is already open');
+    this.#o.proxy.setPaymentHosts(opts.paymentHosts ?? []);
     for (const b of caBundles) await this.#trust(b);
     this.#ctx = await this.#launch();
   }
@@ -249,6 +254,7 @@ export class CheckoutBrowser {
     const ctx = this.#ctx;
     this.#ctx = null;
     await ctx?.close().catch(() => {});
+    this.#o.proxy.setPaymentHosts([]);
     await fs.rm(this.#profile, { recursive: true, force: true });
     await fs.rm(path.join(this.#o.home, '.pki', 'nssdb'), { recursive: true, force: true });
     this.#trusted.clear();
