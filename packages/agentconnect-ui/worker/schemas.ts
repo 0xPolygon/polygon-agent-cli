@@ -127,6 +127,7 @@ const MONEY_CODES = [
   'upstream_error',
   'rate_limited',
   'payment_unconfirmed',
+  'payment_failed',
   'region_blocked',
   'region_close_only',
   'not_set_up',

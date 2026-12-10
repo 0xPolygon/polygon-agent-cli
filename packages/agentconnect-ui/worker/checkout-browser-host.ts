@@ -19,7 +19,8 @@ export type PlaywrightResult = z.infer<typeof PlaywrightResult>;
 
 const OpenBody = z.object({ caBundles: z.array(z.string()).optional() });
 const ClaimBody = z.object({ actionId: z.string().min(1) });
-const HoldBody = z.object({ actionId: z.string().min(1) });
+const HoldBody = z.object({ holdId: z.string().min(1), actionId: z.string().min(1) });
+const HoldId = z.object({ holdId: z.string().min(1) });
 // The container's answer to a payment route: the CAs its browser trusts, by fingerprint.
 const RouteResult = z.object({ restarted: z.boolean(), trustedCas: z.array(z.string()) });
 
@@ -38,6 +39,9 @@ const TOKEN = 'token';
 const PAYMENT = 'payment';
 const ROUTED = 'routed';
 const HOLD = 'hold';
+// A hold with no approval bound is taken over after this long: its request to
+// pay died (cancelled, or its release failed) and nobody else would give it back.
+const STALE_HOLD_MS = 2 * 60_000;
 
 interface HostStorage {
   get<T>(key: string): Promise<T | undefined>;
@@ -158,33 +162,43 @@ export class CheckoutBrowserHost {
   private async hold(): Promise<Response> {
     if (!(await this.storage.get<string>(TOKEN)))
       return json(410, { error: 'The browser has closed' });
-    if (
-      (await this.storage.get(PAYMENT)) !== undefined ||
-      (await this.storage.get(HOLD)) !== undefined
-    ) {
+    const held = await this.storage.get<{ id: string; actionId?: string; at: number }>(HOLD);
+    const abandoned =
+      held !== undefined && held.actionId === undefined && Date.now() - held.at > STALE_HOLD_MS;
+    if ((await this.storage.get(PAYMENT)) !== undefined || (held !== undefined && !abandoned)) {
       return json(409, { error: 'Another payment request already holds the page' });
     }
-    await this.storage.put(HOLD, {});
+    // The id ties bind and release to this request, so a request that lost a
+    // stale hold can't bind or release the hold that replaced it.
+    const holdId = crypto.randomUUID();
+    await this.storage.put(HOLD, { id: holdId, at: Date.now() });
     await Promise.allSettled([...this.browsing]);
-    return json(204);
+    return json(200, { holdId });
   }
 
   // Ties the hold to the owner's approval: only that approval can claim it.
-  private async bind(actionId: string): Promise<Response> {
-    const hold = await this.storage.get<{ actionId?: string }>(HOLD);
-    if (!hold || hold.actionId !== undefined || (await this.storage.get(PAYMENT)) !== undefined) {
+  private async bind(holdId: string, actionId: string): Promise<Response> {
+    const hold = await this.storage.get<{ id: string; actionId?: string; at: number }>(HOLD);
+    if (
+      !hold ||
+      hold.id !== holdId ||
+      hold.actionId !== undefined ||
+      (await this.storage.get(PAYMENT)) !== undefined
+    ) {
       return json(409, { error: 'There is no open hold to bind' });
     }
-    await this.storage.put(HOLD, { actionId });
+    await this.storage.put(HOLD, { ...hold, actionId });
     return json(204);
   }
 
   // Gives the page back, e.g. when the agent's request to pay was refused. A
   // claimed payment can't be released.
-  private async release(): Promise<Response> {
+  private async release(holdId: string): Promise<Response> {
     if ((await this.storage.get(PAYMENT)) !== undefined) {
       return json(409, { error: 'A payment is in progress' });
     }
+    const hold = await this.storage.get<{ id: string }>(HOLD);
+    if (hold && hold.id !== holdId) return json(409, { error: 'Another request holds the page' });
     await this.storage.delete(HOLD);
     return json(204);
   }
@@ -208,9 +222,9 @@ export class CheckoutBrowserHost {
 
   /**
    *   POST   /open           {caBundles?}            start the container and its browser
-   *   POST   /hold           hold the page for a payment; 409 if held or claimed
-   *   PUT    /hold           {actionId}              bind the hold to the owner's approval, once
-   *   DELETE /hold           give the page back; 409 once claimed
+   *   POST   /hold           hold the page for a payment -> {holdId}; 409 if claimed or held (an unbound hold over 2 min old is replaced)
+   *   PUT    /hold           {holdId, actionId}      bind this hold to the owner's approval, once
+   *   DELETE /hold?holdId=   give this hold back; 409 once claimed or if another request holds the page
    *   POST   /payment/claim  {actionId}              the one claim to pay, by the bound approval; 409 if taken
    *   POST   /run            {code, args, timeoutSec, payment?} run one of the worker's scripts;
    *                          409 while the page is held or claimed, unless it is the payment's own
@@ -233,11 +247,13 @@ export class CheckoutBrowserHost {
       case 'PUT /hold': {
         const bound = HoldBody.safeParse(data);
         return bound.success
-          ? this.bind(bound.data.actionId)
-          : json(400, { error: 'actionId is required' });
+          ? this.bind(bound.data.holdId, bound.data.actionId)
+          : json(400, { error: 'holdId and actionId are required' });
       }
-      case 'DELETE /hold':
-        return this.release();
+      case 'DELETE /hold': {
+        const holdId = new URL(request.url).searchParams.get('holdId');
+        return holdId ? this.release(holdId) : json(400, { error: 'holdId is required' });
+      }
       case 'POST /payment/claim': {
         const claim = ClaimBody.safeParse(data);
         return claim.success
@@ -338,19 +354,19 @@ export class ContainerBrowsers {
     }).then((res) => PlaywrightResult.parse(res));
   }
 
-  /** Holds the page still for a payment: a BrowserHostError 409 if it already is. */
-  async hold(id: string): Promise<void> {
-    await this.call(id, 'POST', '/hold');
+  /** Holds the page still for a payment; its hold id. A BrowserHostError 409 if it already is. */
+  async hold(id: string): Promise<string> {
+    return HoldId.parse(await this.call(id, 'POST', '/hold')).holdId;
   }
 
-  /** Ties the hold to the owner's approval, which alone can then claim it. */
-  async bindApproval(id: string, actionId: string): Promise<void> {
-    await this.call(id, 'PUT', '/hold', { actionId });
+  /** Ties this hold to the owner's approval, which alone can then claim it. */
+  async bindApproval(id: string, holdId: string, actionId: string): Promise<void> {
+    await this.call(id, 'PUT', '/hold', { holdId, actionId });
   }
 
-  /** Gives the page back to the agent (refused before a claim only). */
-  async release(id: string): Promise<void> {
-    await this.call(id, 'DELETE', '/hold');
+  /** Gives this hold back to the agent (refused once claimed). */
+  async release(id: string, holdId: string): Promise<void> {
+    await this.call(id, 'DELETE', `/hold?holdId=${encodeURIComponent(holdId)}`);
   }
 
   /** The one claim to pay in this browser, by the bound approval: false if refused. */
