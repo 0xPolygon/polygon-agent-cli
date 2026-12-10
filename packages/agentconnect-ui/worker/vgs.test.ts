@@ -386,3 +386,33 @@ describe('helpers', () => {
     ]);
   });
 });
+
+describe('cards', () => {
+  it('mints a new token every time, apart from the cache our own calls use', async () => {
+    const f = fakeVgs([]);
+    const first = await f.vgs.mintToken();
+    const second = await f.vgs.mintToken();
+    expect([first.accessToken, second.accessToken]).toEqual(['tok1', 'tok2']);
+    expect(f.calls.filter((c) => c.url === AUTH)).toHaveLength(2);
+  });
+
+  it('reads a card by id, and a card VGS does not know is null', async () => {
+    const f = fakeVgs([
+      { status: 200, body: { data: { id: 'CRD1', attributes: { last4: '4574' } } } },
+      { status: 404, body: { errors: [{ code: 'not_found' }] } }
+    ]);
+    expect(await f.vgs.getCard('CRD1')).toMatchObject({ id: 'CRD1' });
+    expect(await f.vgs.getCard('nope')).toBeNull();
+    expect(f.api().map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET https://sandbox.vgsapi.com/cards/CRD1',
+      'GET https://sandbox.vgsapi.com/cards/nope'
+    ]);
+  });
+
+  it('deletes a card, and counts one that is already gone as deleted', async () => {
+    const f = fakeVgs([{ status: 204 }, { status: 404 }, { status: 500 }]);
+    await f.vgs.deleteCard('CRD1');
+    await f.vgs.deleteCard('CRD1');
+    await expect(f.vgs.deleteCard('CRD1')).rejects.toMatchObject({ status: 500 });
+  });
+});

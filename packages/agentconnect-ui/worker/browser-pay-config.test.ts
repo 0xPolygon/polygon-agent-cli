@@ -35,9 +35,7 @@ describe('card and store config', () => {
 
   it('turns paying off for anything it cannot trust', () => {
     expect(payConfig({})).toBeNull();
-    expect(payConfig({ VGS_DEMO_CARD: '{', VGS_DEMO_STORES: '{}' })).toBeNull();
-    // A CVC alias needs the time it was vaulted.
-    expect(payConfig(env({ ...CARD, cvcAlias: 'tok_cvc' }, STORES))).toBeNull();
+    expect(payConfig({ VGS_DEMO_STORES: '{' })).toBeNull();
     // Hosts must be exact names, store keys exact https origins.
     expect(
       payConfig(env(CARD, { 'https://shop.example': { name: 'S', paymentHosts: ['*.pay.com'] } }))
@@ -50,6 +48,21 @@ describe('card and store config', () => {
     expect(
       payConfig(env(CARD, { 'http://shop.example': { name: 'S', paymentHosts: ['pay.com'] } }))
     ).toBeNull();
+  });
+});
+
+describe('the fallback card', () => {
+  it('is optional: stores alone turn paying on, so saved cards can be used', () => {
+    expect(payConfig({ VGS_DEMO_STORES: JSON.stringify(STORES) })).toMatchObject({ card: null });
+  });
+
+  it('is dropped, not the stores, when it cannot be trusted', () => {
+    const stores = JSON.stringify(STORES);
+    expect(payConfig({ VGS_DEMO_CARD: '{', VGS_DEMO_STORES: stores })).toMatchObject({
+      card: null
+    });
+    // A CVC alias needs the time it was vaulted.
+    expect(payConfig(env({ ...CARD, cvcAlias: 'tok_cvc' }, STORES))).toMatchObject({ card: null });
   });
 });
 
