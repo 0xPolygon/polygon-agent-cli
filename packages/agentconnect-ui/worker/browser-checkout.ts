@@ -9,9 +9,10 @@
 
 import { z } from 'zod/v4';
 
-import type { PayConfig } from './browser-pay-config.ts';
+import type { DemoCard, PayConfig } from './browser-pay-config.ts';
 import type { BrowserPay, PageTotal } from './browser-pay.ts';
 import type { Env } from './index.ts';
+import type { PaymentCards } from './payment-cards.ts';
 import type { RevealSession, Vgs } from './vgs.ts';
 
 import { cvcFresh, payConfig } from './browser-pay-config.ts';
@@ -33,6 +34,7 @@ import {
 } from './checkout-browser-host.ts';
 import { logError } from './log.ts';
 import { MoneyError } from './money/errors.ts';
+import { cardExpired, paymentCards } from './payment-cards.ts';
 import { SealedKv } from './store.ts';
 import { vgs as vgsClient } from './vgs.ts';
 
@@ -232,6 +234,8 @@ export interface PayDeps {
     'createRevealSession' | 'getRevealSession' | 'revokeRevealSession' | 'proxyCa'
   > | null;
   config?: PayConfig | null;
+  // The owner's saved cards; the demo card is the fallback when they have none.
+  cards?: Pick<PaymentCards, 'defaultCard' | 'get'> | null;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -282,6 +286,7 @@ export class BrowserCheckouts {
   private readonly name: string;
   private readonly vgs: NonNullable<PayDeps['vgs']> | null;
   private readonly config: PayConfig | null;
+  private readonly cards: PayDeps['cards'];
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -294,6 +299,7 @@ export class BrowserCheckouts {
     this.name = `browser-checkouts:${wallet.toLowerCase()}`;
     this.vgs = deps.vgs ?? null;
     this.config = deps.config ?? null;
+    this.cards = deps.cards ?? null;
     this.now = deps.now ?? Date.now;
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
@@ -564,6 +570,19 @@ export class BrowserCheckouts {
     }
     // The browser's own object is the serialisation point: from here no browsing
     // script runs, so the page can't change between the checks, the approval and the payment.
+    // The owner's default saved card; the demo card only for an owner with none.
+    const saved = (await this.cards?.defaultCard()) ?? null;
+    const card = saved ?? config.card;
+    if (!card) {
+      throw new BrowserCheckoutError(
+        'The owner has no saved card. Call add_payment_card and give the owner the link, then try again once they have added one.'
+      );
+    }
+    if (saved && cardExpired(saved, this.now())) {
+      throw new BrowserCheckoutError(
+        "The owner's default card has expired. Ask them to add or choose another card on their dashboard."
+      );
+    }
     let holdId: string;
     try {
       holdId = await this.guard(c, () => this.browsers.hold(c.browserId));
@@ -600,12 +619,12 @@ export class BrowserCheckouts {
           `The page's total is ${formatMoney(shown.minor, currency)}, not ${formatMoney(total, currency)}. Pass the exact total it shows, with shipping and tax.`
         );
       }
-      if (store.cvcRequired && !cvcFresh(config.card, this.now())) {
+      if (store.cvcRequired && !cvcFresh(card, this.now())) {
         throw new BrowserCheckoutError(
           "The card's security code has expired (VGS keeps it for an hour). The operator must refresh it before paying here."
         );
       }
-      const card = { brand: config.card.brand, last4: config.card.last4 };
+      const cardShown = { brand: card.brand, last4: card.last4 };
       const action = await approvals.propose({
         checkoutId: c.id,
         browserId: c.browserId,
@@ -617,7 +636,7 @@ export class BrowserCheckouts {
         summary: shown.summary,
         storeName: store.name,
         paymentHosts: store.paymentHosts,
-        card
+        card: { ...(saved ? { id: saved.id } : {}), ...cardShown }
       });
       proposed = action.actionId;
       // Only this approval may claim the held page.
@@ -630,7 +649,7 @@ export class BrowserCheckouts {
         totalMinor: total,
         currency,
         storeName: store.name,
-        card
+        card: cardShown
       });
       return this.pending({ ...c, approval }, approvals);
     } catch (err) {
@@ -667,7 +686,10 @@ export class BrowserCheckouts {
     const seen = await approvals.view(c.approval.id, waitMs);
     if (seen.status === 'declined' || seen.status === 'expired') {
       await this.closeBrowser(c);
-      await this.set(c.id, { status: seen.status });
+      await this.set(c.id, {
+        status: seen.status,
+        ...(seen.status === 'declined' ? { reason: 'owner_denied' } : {})
+      });
     } else if (seen.status === 'done') {
       // The payment finished but its status write was lost.
       const paid = PaidResult.safeParse(seen.result);
@@ -887,6 +909,14 @@ export class BrowserCheckouts {
       message: `${message} The card was not sent; nothing was charged.`
     });
 
+    // A saved card is read again now: removed or changed since the approval means no payment.
+    const card: DemoCard | null | undefined = req.card.id
+      ? await this.cards?.get(req.card.id)
+      : config.card;
+    if (req.card.id && !card) {
+      return unsent('card_removed', 'The card was removed after the purchase was approved.');
+    }
+
     // The page, the store and the card must still be what the owner approved:
     // the same address, and the same total in the same currency.
     const page = await this.probe(c, { url: req.url });
@@ -899,7 +929,8 @@ export class BrowserCheckouts {
       page.url !== req.url ||
       originOf(page.url) !== req.origin ||
       !sameSet(store.paymentHosts, req.paymentHosts) ||
-      config.card.last4 !== req.card.last4 ||
+      !card ||
+      card.last4 !== req.card.last4 ||
       !showsCardFields(page, store.paymentHosts) ||
       !shown.ok ||
       shown.minor !== req.totalMinor
@@ -907,7 +938,6 @@ export class BrowserCheckouts {
       return unsent('page_changed', 'The payment page changed after it was approved.');
     }
     const before = { url: page.url, text: page.text };
-    const card = config.card;
     const cvc = cvcFresh(card, this.now()) ? card.cvcAlias : undefined;
     if (store.cvcRequired && !cvc) {
       return unsent('card_cvc_expired', "The card's security code has expired.");
@@ -990,7 +1020,7 @@ export class BrowserCheckouts {
     const answer = await this.waitForOutcome(c.browserId, before);
     if (answer?.kind === 'confirmed') return { status: 'paid', orderNumber: answer.orderNumber };
     if (answer?.kind === 'refused') {
-      return { status: 'failed', reason: 'store_refused', message: answer.message };
+      return { status: 'failed', reason: 'card_declined', message: answer.message };
     }
     return { status: 'undetermined', kind: 'no_answer' };
   }
@@ -1045,6 +1075,8 @@ export type BrowserEnv = Pick<
   | 'VGS_VAULT_ID'
   | 'VGS_CLIENT_ID'
   | 'VGS_CLIENT_SECRET'
+  | 'VGS_COLLECT_CLIENT_ID'
+  | 'VGS_COLLECT_CLIENT_SECRET'
   | 'VGS_DEMO_CARD'
   | 'VGS_DEMO_STORES'
 >;
@@ -1057,6 +1089,6 @@ export function browserCheckouts(env: BrowserEnv, wallet: string): BrowserChecko
     new SealedKv(OAUTH_KV, CREDENTIALS_KEY),
     new ContainerBrowsers(CHECKOUT_BROWSER),
     wallet,
-    { vgs: vgsClient(env), config: payConfig(env) }
+    { vgs: vgsClient(env), config: payConfig(env), cards: paymentCards(env, wallet) }
   );
 }

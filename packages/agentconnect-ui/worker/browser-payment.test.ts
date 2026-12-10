@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { PayApprovals, PayDeps } from './browser-checkout.ts';
 import type { BrowserPay } from './browser-pay.ts';
+import type { CardRegistry, StoredCard } from './payment-cards.ts';
 import type { RevealSession } from './vgs.ts';
 
 import {
@@ -18,6 +19,7 @@ import {
   CheckoutBrowserHost,
   ContainerBrowsers
 } from './checkout-browser-host.ts';
+import { PaymentCards, registryKey } from './payment-cards.ts';
 import { SealedKv } from './store.ts';
 
 // A public test CA; its SHA-256 fingerprint is what the container reports as trusted.
@@ -322,7 +324,44 @@ function fakeApprovals() {
   return { s, approvals };
 }
 
-function setup(opts: { config?: ReturnType<typeof config>; vgs?: boolean } = {}) {
+const SAVED: StoredCard = {
+  id: 'card_saved',
+  panAlias: 'tok_saved_pan',
+  bin: '411111',
+  last4: '1111',
+  brand: 'VISA',
+  expMonth: 12,
+  expYear: 2028,
+  holder: 'Saved Shopper',
+  createdAt: new Date(T0).toISOString()
+};
+
+/** The owner's saved cards, stored the way the real registry is (sealed, per wallet). */
+function savedCards(cards: StoredCard[]) {
+  const kv = fakeKv();
+  const sealed = new SealedKv(kv as unknown as KVNamespace, 'test-credentials-key');
+  const set = (next: StoredCard[]) =>
+    sealed.put(registryKey(WALLET), {
+      cards: next,
+      defaultId: next[0]?.id ?? null
+    } satisfies CardRegistry);
+  const ready = set(cards);
+  // Only the reads the pay path makes: the VGS clients are never touched.
+  const registry = new PaymentCards(sealed, WALLET, {
+    vgs: {} as never,
+    collect: {} as never,
+    now: () => T0
+  });
+  return { registry, set, ready };
+}
+
+function setup(
+  opts: {
+    config?: ReturnType<typeof config>;
+    vgs?: boolean;
+    cards?: ReturnType<typeof savedCards>;
+  } = {}
+) {
   const w = world();
   const v = fakeVgs(w.s.log);
   const a = fakeApprovals();
@@ -332,6 +371,7 @@ function setup(opts: { config?: ReturnType<typeof config>; vgs?: boolean } = {})
   const deps: PayDeps = {
     vgs: opts.vgs === false ? null : v.vgs,
     config: 'config' in opts ? opts.config : config(),
+    cards: opts.cards?.registry ?? null,
     now: () => t,
     // Time moves only when the code waits.
     sleep: async (ms) => void (t += ms)
@@ -724,7 +764,7 @@ describe('what the store answered', () => {
     });
     expect(await t.checkouts.status(id, null)).toMatchObject({
       status: 'failed',
-      reason: 'store_refused'
+      reason: 'card_declined'
     });
   });
 
@@ -904,6 +944,16 @@ describe('status and cancel', () => {
     }
   });
 
+  it('tells an owner denial apart from the card being declined: the declined status carries owner_denied', async () => {
+    const t = setup();
+    const { id } = await t.awaiting();
+    t.a.s.state = 'declined';
+    expect(await t.checkouts.status(id, t.a.approvals)).toMatchObject({
+      status: 'declined',
+      reason: 'owner_denied'
+    });
+  });
+
   it('an approval that failed before paying ends the checkout as failed, with the browser closed', async () => {
     const t = setup();
     const { id } = await t.awaiting();
@@ -967,5 +1017,70 @@ describe('the real host', () => {
     await expect(t.browsers.run(browserId, PROBE, {}, 5, { payment: true })).rejects.toBeInstanceOf(
       BrowserHostError
     );
+  });
+});
+
+describe('paying with a saved card', () => {
+  it('asks to pay with the default saved card, and the demo card only when there are none', async () => {
+    const saved = savedCards([SAVED]);
+    await saved.ready;
+    const withCard = setup({ cards: saved });
+    await withCard.ask(await withCard.start());
+    expect(withCard.a.s.proposed[0]?.card).toEqual({
+      id: 'card_saved',
+      brand: 'VISA',
+      last4: '1111'
+    });
+
+    const none = savedCards([]);
+    await none.ready;
+    const fallback = setup({ cards: none });
+    await fallback.ask(await fallback.start());
+    expect(fallback.a.s.proposed[0]?.card).toEqual({ brand: 'Mastercard', last4: '4574' });
+  });
+
+  it('tells the agent when there is no card to use, or the default has expired', async () => {
+    const none = savedCards([]);
+    await none.ready;
+    const empty = setup({
+      cards: none,
+      config: payConfig({ VGS_DEMO_STORES: JSON.stringify({ 'https://shop.example': STORE }) })
+    });
+    await expect(empty.ask(await empty.start())).rejects.toThrow(/no saved card/);
+
+    const old = savedCards([{ ...SAVED, expYear: 2025 }]);
+    await old.ready;
+    const expired = setup({ cards: old });
+    await expect(expired.ask(await expired.start())).rejects.toThrow(/default card has expired/);
+    expect(expired.a.s.proposed).toEqual([]);
+  });
+
+  it('pays with the saved card, and fails closed when it was removed after the approval', async () => {
+    const saved = savedCards([SAVED]);
+    await saved.ready;
+    const ok = setup({ cards: saved });
+    ok.s.afterPay = THANKS;
+    await ok.checkouts.payApproved((await ok.awaiting()).request, 'a1');
+    expect(ok.v.s.created[0]?.cards[0]?.number).toEqual({
+      alias: 'tok_saved_pan',
+      bin: '411111',
+      storage: 'PERSISTENT'
+    });
+    expect(ok.s.payArgs[0]).toMatchObject({ expiry: '12/28', name: 'Saved Shopper' });
+
+    const gone = savedCards([SAVED]);
+    await gone.ready;
+    const t = setup({ cards: gone });
+    const { id, request } = await t.awaiting();
+    await gone.set([]);
+    await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
+      code: 'payment_failed'
+    });
+    // The VGS fake's requests are the observable output: no session means no card left.
+    expect(t.v.s.created).toEqual([]);
+    expect(await t.checkouts.status(id, null)).toMatchObject({
+      status: 'failed',
+      reason: 'card_removed'
+    });
   });
 });

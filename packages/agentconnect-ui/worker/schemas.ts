@@ -49,6 +49,17 @@ export const ConnectDecideBody = jsonObject({
   days: z.number('days must be a number').optional()
 });
 
+// Saving a card: the browser sends only the id VGS gave it, never card data, so
+// any other key is refused.
+export const AddCardBody = z.strictObject(
+  { cardId: z.string('cardId is required') },
+  'Request body must be exactly {"cardId"}'
+);
+export const SetDefaultBody = z.strictObject(
+  { default: z.literal(true, 'default must be true') },
+  'Request body must be exactly {"default": true}'
+);
+
 export const ActionDecideBody = jsonObject({
   approve: z.boolean('approve must be a boolean').optional(),
   c: z.string('c must be a string').optional()
@@ -212,7 +223,7 @@ const browserPay = z.looseObject({
   summary: z.string(),
   storeName: z.string(),
   paymentHosts: z.array(z.string()),
-  card: z.looseObject({ brand: z.string(), last4: z.string() })
+  card: z.looseObject({ id: z.string().optional(), brand: z.string(), last4: z.string() })
 });
 
 const spendRequest = z.discriminatedUnion('op', [

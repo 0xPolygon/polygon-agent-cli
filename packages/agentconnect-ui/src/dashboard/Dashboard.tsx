@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import {
   SidebarProvider,
+  Skeleton,
   Tabs,
   TabsContent,
   TabsList,
@@ -27,6 +28,9 @@ import { totalBalance as sumBalance } from '../utils/totalBalance.js';
 import { vaultAssets } from '../utils/yieldTotals.js';
 import { rememberedEmail } from './account.js';
 import { AppSidebar } from './AppSidebar.js';
+import { fetchCards } from './cards-api.js';
+import { wantsCardsView } from './cards.js';
+import { CardsPanel } from './CardsPanel.js';
 import { ConnectedAgents } from './ConnectedAgents.js';
 import { fetchPolygonRates, fetchVaultBalances, fetchVaults } from './earn.js';
 import { fetchPositions, fetchPredictionCash } from './markets.js';
@@ -45,10 +49,10 @@ import { WalletTab } from './tabs/WalletTab.js';
 import { YieldTab } from './tabs/YieldTab.js';
 import { TopBar } from './TopBar.js';
 
-type OverviewSection = 'tokens' | 'history' | 'agents';
+type OverviewSection = 'tokens' | 'history' | 'cards' | 'agents';
 
 function isOverviewSection(v: unknown): v is OverviewSection {
-  return v === 'tokens' || v === 'history' || v === 'agents';
+  return v === 'tokens' || v === 'history' || v === 'cards' || v === 'agents';
 }
 
 type ModalState =
@@ -74,7 +78,9 @@ export function Dashboard({
   session: Session | null;
 }) {
   const [page, setPage] = useState<Page>('overview');
-  const [section, setSection] = useState<OverviewSection>('tokens');
+  const [section, setSection] = useState<OverviewSection>(() =>
+    wantsCardsView(window.location.search) ? 'cards' : 'tokens'
+  );
   const [modal, setModal] = useState<ModalState | null>(initialFundOpen ? { kind: 'add' } : null);
   const [promptsOpen, setPromptsOpen] = useState(false);
   const [promptGroup, setPromptGroup] = useState<PromptGroup>('wallet');
@@ -100,6 +106,10 @@ export function Dashboard({
     polymarketAddress ? () => fetchPredictionCash(polymarketAddress) : null,
     [polymarketAddress]
   );
+  // Only the owner can save cards; a deployment without card support answers 'unavailable'.
+  const cards = useLoad(owner ? fetchCards : null, [owner?.wallet]);
+  const cardsUnavailable = cards.data?.state === 'unavailable';
+  const showCards = !!owner && !cardsUnavailable;
   const vaults = useLoad<Vault[]>(fetchVaults, []);
   const vaultList = vaults.data;
   const vaultBalances = useLoad<Record<string, number>>(
@@ -184,12 +194,19 @@ export function Dashboard({
                 />
                 <div>
                   <Tabs
-                    value={section === 'agents' && !owner ? 'tokens' : section}
+                    value={
+                      (section === 'agents' && !owner) || (section === 'cards' && !showCards)
+                        ? 'tokens'
+                        : section
+                    }
                     onValueChange={(v) => isOverviewSection(v) && setSection(v)}
                   >
                     <TabsList>
                       <TabsTrigger value="tokens">Tokens</TabsTrigger>
                       <TabsTrigger value="history">Activity</TabsTrigger>
+                      {showCards && (cards.data || cards.error || section === 'cards') && (
+                        <TabsTrigger value="cards">Connected cards</TabsTrigger>
+                      )}
                       {owner && <TabsTrigger value="agents">Connected agents</TabsTrigger>}
                     </TabsList>
                     <TabsContent value="tokens" className="flex flex-col gap-8 pt-6">
@@ -198,6 +215,22 @@ export function Dashboard({
                     <TabsContent value="history" className="pt-6">
                       <ActivityTab activity={activity} />
                     </TabsContent>
+                    {owner && showCards && (
+                      <TabsContent value="cards" className="pt-6">
+                        {cards.data?.state === 'ready' ? (
+                          <CardsPanel wallet={owner.wallet} />
+                        ) : cards.error ? (
+                          <span className="text-sm text-destructive">
+                            Couldn't load your cards.
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            <Skeleton className="h-10 w-full rounded-xl" />
+                            <Skeleton className="h-10 w-full rounded-xl" />
+                          </div>
+                        )}
+                      </TabsContent>
+                    )}
                     {owner && (
                       <TabsContent value="agents" className="pt-6">
                         <ConnectedAgents />

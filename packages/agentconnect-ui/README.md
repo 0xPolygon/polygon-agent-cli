@@ -25,7 +25,8 @@ and read the install guide from the site.
   place to read the routing; `mcp.ts` defines the MCP server and its tools;
   `owner-signin.ts` and `owner-session.ts` own site sign-in and its cookie;
   `money/` holds what MCP connections use to spend; `browser-checkout.ts` and
-  `checkout-browser-host.ts` let an agent with no browser shop in one of ours (staging only).
+  `checkout-browser-host.ts` let an agent with no browser shop in one of ours (staging only);
+  `payment-cards.ts` keeps the owner's saved cards for those purchases.
 - `wrangler.toml`: the Worker's bindings, routes, migrations and
   per-environment settings, with comments on why each exists.
 - `vite.config.ts` and `skills-index.ts`: the build, including the step that
@@ -40,8 +41,7 @@ and why, is described in the agent guide at the repo root.
 
 From the repo root, install once with `pnpm install`, then:
 
-- `pnpm --filter @polygonlabs/agentconnect-ui run dev` starts Vite on port
-  4444. This serves the SPA only: Vite does not run the Worker, so anything
+- `pnpm --filter @polygonlabs/agentconnect-ui run dev` starts Vite on port 4444. This serves the SPA only: Vite does not run the Worker, so anything
   that calls `/api/*` or `/mcp` has no backend behind it locally.
 - `pnpm exec wrangler dev --env staging --port 8787 --local-upstream localhost:8787`,
   run from this package, runs the Worker locally. It reads its secrets from

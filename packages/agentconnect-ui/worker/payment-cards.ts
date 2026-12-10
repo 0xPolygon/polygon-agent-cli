@@ -1,0 +1,355 @@
+// The owner's saved cards. The number goes from their browser straight to VGS
+// (Collect); this worker only learns the card's id, then asks VGS about it and
+// keeps what VGS answers: aliases and display fields, never a number or CVC.
+// The list is one sealed KV record per wallet.
+
+import type { Env } from './index.ts';
+import type { VgsCard } from './vgs.ts';
+
+import { demoCard } from './browser-pay-config.ts';
+import { logError } from './log.ts';
+import { SealedKv } from './store.ts';
+import { Vgs, VgsError } from './vgs.ts';
+
+export const MAX_CARDS = 10;
+
+export type PaymentCardsEnv = Pick<
+  Env,
+  | 'OAUTH_KV'
+  | 'CREDENTIALS_KEY'
+  | 'VGS_VAULT_ID'
+  | 'VGS_CLIENT_ID'
+  | 'VGS_CLIENT_SECRET'
+  | 'VGS_COLLECT_CLIENT_ID'
+  | 'VGS_COLLECT_CLIENT_SECRET'
+  | 'VGS_DEMO_CARD'
+>;
+
+export interface StoredCard {
+  // The VGS card id, which is ours too.
+  id: string;
+  panAlias: string;
+  bin: string;
+  last4: string;
+  brand: string;
+  expMonth: number;
+  expYear: number;
+  holder: string;
+  cvcAlias?: string;
+  // When we verified the card: the CVC alias lasts an hour from then.
+  cvcAliasAt?: string;
+  // Whether this wallet owns the card at VGS (its owner tag is this wallet). Only then may Remove delete it there.
+  // Records without the field count as not owned.
+  owned?: boolean;
+  createdAt: string;
+}
+
+export interface CardRegistry {
+  // Oldest first.
+  cards: StoredCard[];
+  defaultId: string | null;
+}
+
+/** What the dashboard and the agent may see: never aliases or the BIN. */
+export interface CardView {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  default: boolean;
+  expired: boolean;
+}
+
+/** status is the HTTP status the route answers with. */
+export class CardError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+export const registryKey = (wallet: string) => `payment-cards:${wallet.toLowerCase()}`;
+
+const CARD_ID = /^[A-Za-z0-9_-]{4,64}$/;
+const BIN = /^\d{6,8}$/;
+const LAST4 = /^\d{4}$/;
+
+/** VISA, MASTERCARD, AMEX, DISCOVER, else CARD. */
+export function brandFromBin(bin: string): string {
+  const n2 = Number(bin.slice(0, 2));
+  const n3 = Number(bin.slice(0, 3));
+  const n4 = Number(bin.slice(0, 4));
+  const n6 = Number(bin.slice(0, 6));
+  if (bin.startsWith('4')) return 'VISA';
+  if ((n2 >= 51 && n2 <= 55) || (n4 >= 2221 && n4 <= 2720)) return 'MASTERCARD';
+  if (n2 === 34 || n2 === 37) return 'AMEX';
+  if (n4 === 6011 || n2 === 65 || (n3 >= 644 && n3 <= 649) || (n6 >= 622126 && n6 <= 622925)) {
+    return 'DISCOVER';
+  }
+  return 'CARD';
+}
+
+/** Whether the card's last month has ended. */
+export function cardExpired(card: { expMonth: number; expYear: number }, now: number): boolean {
+  return Date.UTC(card.expYear, card.expMonth, 1) <= now;
+}
+
+const toView = (card: StoredCard, defaultId: string | null, now: number): CardView => ({
+  id: card.id,
+  brand: card.brand,
+  last4: card.last4,
+  expMonth: card.expMonth,
+  expYear: card.expYear,
+  default: card.id === defaultId,
+  expired: cardExpired(card, now)
+});
+
+// VGS may send two-digit years.
+function toYear(v: unknown): number | null {
+  const n = typeof v === 'string' && /^\d{1,4}$/.test(v) ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n)) return null;
+  const year = n < 100 ? n + 2000 : n;
+  return year >= 2000 && year <= 2100 ? year : null;
+}
+
+function toMonth(v: unknown): number | null {
+  const n = typeof v === 'string' && /^\d{1,2}$/.test(v) ? Number(v) : v;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
+}
+
+// Only what VGS returned goes in: nothing from the request but the id.
+function fromVgs(
+  card: VgsCard,
+  createdAt: string
+): Omit<StoredCard, 'cvcAlias' | 'cvcAliasAt'> | null {
+  const a = card.attributes ?? {};
+  const expMonth = toMonth(a.exp_month);
+  const expYear = toYear(a.exp_year);
+  const holder = a.cardholder?.name?.trim();
+  if (
+    !a.pan_alias ||
+    !a.bin ||
+    !BIN.test(a.bin) ||
+    !a.last4 ||
+    !LAST4.test(a.last4) ||
+    expMonth === null ||
+    expYear === null ||
+    !holder
+  ) {
+    return null;
+  }
+  const brand =
+    (a.card_brand ?? a.enriched_attributes?.card_properties?.card_brand)?.trim().toUpperCase() ||
+    brandFromBin(a.bin);
+  return {
+    id: card.id,
+    panAlias: a.pan_alias,
+    bin: a.bin,
+    last4: a.last4,
+    brand: brand.slice(0, 30),
+    expMonth,
+    expYear,
+    holder: holder.slice(0, 100),
+    createdAt
+  };
+}
+
+// Codes only: a VGS answer or error can carry aliases.
+async function viaVgs<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    logError('VGS card call failed', {
+      status: err instanceof VgsError ? err.status : undefined,
+      code: err instanceof VgsError ? err.code : 'network'
+    });
+    throw new CardError(502, 'vgs_unavailable', 'The card service is unavailable. Try again.');
+  }
+}
+
+export class PaymentCards {
+  private readonly name: string;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly kv: SealedKv,
+    private readonly wallet: string,
+    private readonly deps: { vgs: Vgs; collect: Vgs; demoPanAlias?: string; now?: () => number }
+  ) {
+    this.name = registryKey(wallet);
+    this.now = deps.now ?? Date.now;
+  }
+
+  private async read(): Promise<CardRegistry> {
+    return (await this.kv.get<CardRegistry>(this.name)) ?? { cards: [], defaultId: null };
+  }
+
+  private views(reg: CardRegistry): CardView[] {
+    const now = this.now();
+    return reg.cards.map((c) => toView(c, reg.defaultId, now));
+  }
+
+  async list(): Promise<CardView[]> {
+    return this.views(await this.read());
+  }
+
+  async get(id: string): Promise<StoredCard | null> {
+    return (await this.read()).cards.find((c) => c.id === id) ?? null;
+  }
+
+  async defaultCard(): Promise<StoredCard | null> {
+    const { cards, defaultId } = await this.read();
+    return cards.find((c) => c.id === defaultId) ?? null;
+  }
+
+  /** Verifies the card with VGS, then stores what VGS says about it. */
+  async add(cardId: string): Promise<{ card: CardView; created: boolean }> {
+    if (!CARD_ID.test(cardId)) {
+      throw new CardError(400, 'invalid_card_id', 'That is not a card id.');
+    }
+    const reg = await this.read();
+    const known = reg.cards.find((c) => c.id === cardId);
+    if (known) return { card: toView(known, reg.defaultId, this.now()), created: false };
+
+    const vgsCard = await viaVgs(() => this.deps.vgs.getCard(cardId));
+    if (!vgsCard) throw new CardError(404, 'card_not_found', 'No such card.');
+    // The form tags the card with the owner's wallet; a card tagged for another wallet is not theirs to add.
+    const owner = vgsCard.attributes?.meta?.owner_wallet;
+    if (owner !== undefined && owner.toLowerCase() !== this.wallet.toLowerCase()) {
+      throw new CardError(409, 'card_not_yours', 'That card belongs to another wallet.');
+    }
+    // An untagged card may be shared with another wallet (the vault hands back an existing card for a repeat number).
+    const owned = owner !== undefined;
+    const now = this.now();
+    const base = fromVgs(vgsCard, new Date(now).toISOString());
+    if (!base) {
+      throw new CardError(422, 'card_incomplete', 'The card is missing details we need.');
+    }
+    // This vault has no duplicate-card check: saving a number twice makes a second card with the same PAN alias.
+    const twin = reg.cards.find((c) => c.panAlias === base.panAlias);
+    if (twin) {
+      // Not the fallback card, which the vault can hand back for a repeat number.
+      if (owned && base.panAlias !== this.deps.demoPanAlias) {
+        await this.deps.vgs.deleteCard(cardId).catch((err) =>
+          logError('Deleting a duplicate VGS card failed', {
+            status: err instanceof VgsError ? err.status : undefined,
+            code: err instanceof VgsError ? err.code : 'network'
+          })
+        );
+      }
+      return { card: toView(twin, reg.defaultId, now), created: false };
+    }
+    if (reg.cards.length >= MAX_CARDS) {
+      throw new CardError(409, 'too_many_cards', `At most ${MAX_CARDS} cards. Remove one first.`);
+    }
+    const stored: StoredCard = {
+      ...base,
+      owned,
+      ...(vgsCard.attributes.cvc_alias
+        ? { cvcAlias: vgsCard.attributes.cvc_alias, cvcAliasAt: new Date(now).toISOString() }
+        : {})
+    };
+    const next: CardRegistry = {
+      cards: [...reg.cards, stored],
+      defaultId: reg.defaultId ?? stored.id
+    };
+    await this.kv.put(this.name, next);
+    return { card: toView(stored, next.defaultId, now), created: true };
+  }
+
+  async setDefault(id: string): Promise<CardView[]> {
+    const reg = await this.read();
+    if (!reg.cards.some((c) => c.id === id)) {
+      throw new CardError(404, 'card_not_found', 'No such card.');
+    }
+    const next = { ...reg, defaultId: id };
+    await this.kv.put(this.name, next);
+    return this.views(next);
+  }
+
+  /** Deletes the card at VGS (only if this wallet owns it and it is not the fallback card), then from the list. */
+  async remove(id: string): Promise<CardView[]> {
+    const reg = await this.read();
+    const card = reg.cards.find((c) => c.id === id);
+    if (!card) throw new CardError(404, 'card_not_found', 'No such card.');
+    // The vault's duplicate check can hand the fallback card back as a saved one: deleting it would break the fallback.
+    if (card.owned === true && card.panAlias !== this.deps.demoPanAlias) {
+      await viaVgs(() => this.deps.vgs.deleteCard(id));
+    }
+    const cards = reg.cards.filter((c) => c.id !== id);
+    const next: CardRegistry = {
+      cards,
+      defaultId: reg.defaultId === id ? (cards[0]?.id ?? null) : reg.defaultId
+    };
+    await this.kv.put(this.name, next);
+    return this.views(next);
+  }
+
+  /** A short-lived token, for the browser's add-card form only. */
+  async collectToken(): Promise<{ accessToken: string; expiresIn: number }> {
+    return viaVgs(() => this.deps.collect.mintToken());
+  }
+}
+
+// Everything saving cards needs, narrowed once; null where any of it is unset.
+function setUp(env: PaymentCardsEnv) {
+  const {
+    OAUTH_KV,
+    CREDENTIALS_KEY,
+    VGS_VAULT_ID,
+    VGS_CLIENT_ID,
+    VGS_CLIENT_SECRET,
+    VGS_COLLECT_CLIENT_ID,
+    VGS_COLLECT_CLIENT_SECRET
+  } = env;
+  if (VGS_COLLECT_CLIENT_ID && VGS_COLLECT_CLIENT_ID === VGS_CLIENT_ID) {
+    logError('Saving cards is off: the add-card account must differ from the backend VGS account');
+    return null;
+  }
+  if (
+    !OAUTH_KV ||
+    !CREDENTIALS_KEY ||
+    !VGS_VAULT_ID ||
+    !VGS_CLIENT_ID ||
+    !VGS_CLIENT_SECRET ||
+    !VGS_COLLECT_CLIENT_ID ||
+    !VGS_COLLECT_CLIENT_SECRET
+  ) {
+    return null;
+  }
+  return {
+    OAUTH_KV,
+    CREDENTIALS_KEY,
+    VGS_VAULT_ID,
+    VGS_CLIENT_ID,
+    VGS_CLIENT_SECRET,
+    VGS_COLLECT_CLIENT_ID,
+    VGS_COLLECT_CLIENT_SECRET
+  };
+}
+
+/** Whether saving cards is set up at all (see the Env notes in index.ts). */
+export const cardsConfigured = (env: PaymentCardsEnv): boolean => setUp(env) !== null;
+
+/** The owner's cards, or null where cards aren't set up. */
+export function paymentCards(env: PaymentCardsEnv, wallet: string): PaymentCards | null {
+  const c = setUp(env);
+  if (!c) return null;
+  return new PaymentCards(new SealedKv(c.OAUTH_KV, c.CREDENTIALS_KEY), wallet, {
+    vgs: new Vgs({
+      vaultId: c.VGS_VAULT_ID,
+      clientId: c.VGS_CLIENT_ID,
+      clientSecret: c.VGS_CLIENT_SECRET
+    }),
+    collect: new Vgs({
+      vaultId: c.VGS_VAULT_ID,
+      clientId: c.VGS_COLLECT_CLIENT_ID,
+      clientSecret: c.VGS_COLLECT_CLIENT_SECRET
+    }),
+    demoPanAlias: demoCard(env.VGS_DEMO_CARD)?.panAlias
+  });
+}

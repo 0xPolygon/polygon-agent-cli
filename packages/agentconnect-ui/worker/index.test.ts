@@ -6,6 +6,7 @@ import worker, {
   agentName,
   handleActionsApi,
   handleAgentsApi,
+  handleCardsApi,
   handleConnectApi,
   isLocalAgent,
   limitRegistration,
@@ -695,6 +696,175 @@ describe('malformed request bodies', () => {
         path
       );
       await refused(res, 'approve must be a boolean');
+    });
+  });
+});
+
+describe('saved cards API', () => {
+  const ORIGIN = 'https://agentconnect.test';
+  const cardsEnv = (over: Partial<Env> = {}) =>
+    env({
+      OAUTH_KV: fakeKv().kv,
+      VGS_VAULT_ID: 'tnt',
+      VGS_CLIENT_ID: 'backend',
+      VGS_CLIENT_SECRET: 's',
+      VGS_COLLECT_CLIENT_ID: 'collect',
+      VGS_COLLECT_CLIENT_SECRET: 's',
+      ...over
+    });
+  const call = async (
+    method: string,
+    path: string,
+    opts: { cookie?: boolean; origin?: string; body?: unknown; env?: Env } = {}
+  ) =>
+    handleCardsApi(
+      new Request(`${ORIGIN}${path}`, {
+        method,
+        headers: {
+          ...(opts.cookie === false
+            ? {}
+            : {
+                Cookie: `${SESSION_COOKIE}=${await issueSession({ wallet: WALLET, email: null }, SECRET)}`
+              }),
+          ...(opts.origin ? { Origin: opts.origin } : {})
+        },
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+      }),
+      opts.env ?? cardsEnv(),
+      path
+    );
+
+  it('is off, with the same answer for everyone, until the create-only account is set', async () => {
+    const e = cardsEnv({ VGS_COLLECT_CLIENT_SECRET: undefined });
+    expect(await (await call('GET', '/api/cards', { env: e })).json()).toMatchObject({
+      error: 'cards_unavailable'
+    });
+    expect((await call('GET', '/api/cards', { env: e, cookie: false })).status).toBe(503);
+  });
+
+  it('answers only the signed-in owner, and only for changes from this site', async () => {
+    expect((await call('GET', '/api/cards', { cookie: false })).status).toBe(401);
+    const fromElsewhere = await call('POST', '/api/cards', {
+      origin: 'https://evil.test',
+      body: { cardId: 'card_1234' }
+    });
+    expect(fromElsewhere.status).toBe(401);
+  });
+
+  it('refuses a body that carries anything but the card id, before asking VGS', async () => {
+    const fetchSpy = vi.fn(async () => new Response('unexpected', { status: 599 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const res = await call('POST', '/api/cards', {
+      origin: ORIGIN,
+      body: { cardId: 'card_1234', pan: '4111111111111111' }
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).not.toContain('4111');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  describe('changing saved cards', () => {
+    const AUTH = 'https://auth.verygoodsecurity.com/auth/realms/vgs/protocol/openid-connect/token';
+    const vgs = (deletes: string[]) =>
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === AUTH) return Response.json({ access_token: 'tok', expires_in: 1200 });
+        const id = decodeURIComponent(url.split('/cards/')[1] ?? '');
+        if (init?.method === 'DELETE') {
+          deletes.push(id);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({
+          data: {
+            id,
+            attributes: {
+              pan_alias: `tok_${id}`,
+              bin: '411111',
+              last4: '1111',
+              exp_month: 12,
+              exp_year: 2090,
+              cardholder: { name: 'Test Shopper' },
+              meta: { owner_wallet: WALLET }
+            }
+          }
+        });
+      });
+
+    async function withTwoCards() {
+      const deletes: string[] = [];
+      vi.stubGlobal('fetch', vgs(deletes));
+      const e = cardsEnv();
+      for (const cardId of ['card_aaaa', 'card_bbbb']) {
+        const res = await call('POST', '/api/cards', { env: e, origin: ORIGIN, body: { cardId } });
+        expect(res.status).toBe(201);
+      }
+      return { e, deletes };
+    }
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('changes the default, and answers 404 for a card the owner does not have', async () => {
+      const { e } = await withTwoCards();
+      const res = await call('PATCH', '/api/cards/card_bbbb', {
+        env: e,
+        origin: ORIGIN,
+        body: { default: true }
+      });
+      const body = (await res.json()) as { cards: { id: string; default: boolean }[] };
+      expect(body.cards.map((c) => [c.id, c.default])).toEqual([
+        ['card_aaaa', false],
+        ['card_bbbb', true]
+      ]);
+      const missing = await call('PATCH', '/api/cards/card_zzzz', {
+        env: e,
+        origin: ORIGIN,
+        body: { default: true }
+      });
+      expect(missing.status).toBe(404);
+    });
+
+    it('removes a card, deleting it at VGS, and refuses a removal from another site', async () => {
+      const { e, deletes } = await withTwoCards();
+      const elsewhere = await call('DELETE', '/api/cards/card_aaaa', {
+        env: e,
+        origin: 'https://evil.test'
+      });
+      expect(elsewhere.status).toBe(401);
+      expect(deletes).toEqual([]);
+      const res = await call('DELETE', '/api/cards/card_aaaa', { env: e, origin: ORIGIN });
+      const body = (await res.json()) as { cards: { id: string; default: boolean }[] };
+      expect(body.cards.map((c) => [c.id, c.default])).toEqual([['card_bbbb', true]]);
+      expect(deletes).toEqual(['card_aaaa']);
+    });
+
+    it('answers 404, not 500, for a malformed escape in the card id', async () => {
+      const { e } = await withTwoCards();
+      const res = await call('DELETE', '/api/cards/%E0%A4%A', { env: e, origin: ORIGIN });
+      expect(res.status).toBe(404);
+    });
+
+    it('hands the add-card form a token, and only to a signed-in owner from this site', async () => {
+      vi.stubGlobal('fetch', vgs([]));
+      expect(
+        (await call('POST', '/api/cards/token', { cookie: false, origin: ORIGIN })).status
+      ).toBe(401);
+      const res = await call('POST', '/api/cards/token', { origin: ORIGIN });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accessToken: 'tok', expiresIn: 1200 });
+    });
+
+    it('is off when the add-card account is the backend account', async () => {
+      const e = cardsEnv({ VGS_COLLECT_CLIENT_ID: 'backend' });
+      expect((await call('GET', '/api/cards', { env: e })).status).toBe(503);
+    });
+  });
+
+  it('lists an owner with no cards, with what the add-card form needs', async () => {
+    const res = await call('GET', '/api/cards');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      cards: [],
+      collect: { vaultId: 'tnt', environment: 'sandbox' }
     });
   });
 });

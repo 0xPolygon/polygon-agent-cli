@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BROWSER_PAY_TOOLS,
   BROWSER_TOOLS,
+  CARD_TOOLS,
   policyOf,
   profileForClient,
   PROFILES
@@ -54,7 +55,10 @@ describe('client profiles', () => {
     expect(PROFILES.muse).toEqual({
       ...PROFILES.standard,
       tools: PROFILES.standard.tools.filter(
-        (t) => !([...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS] as readonly string[]).includes(t)
+        (t) =>
+          !([...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS, ...CARD_TOOLS] as readonly string[]).includes(
+            t
+          )
       )
     });
   });
@@ -82,7 +86,10 @@ describe('client profiles', () => {
       'polymarket_withdraw',
       'get_action',
       ...BROWSER_TOOLS,
-      ...BROWSER_PAY_TOOLS
+      ...BROWSER_PAY_TOOLS,
+      ...CARD_TOOLS
     ]);
+    expect(PROFILES.openai.tools).toEqual(expect.arrayContaining([...CARD_TOOLS]));
+    expect(PROFILES.muse.tools).not.toEqual(expect.arrayContaining([...CARD_TOOLS]));
   });
 });

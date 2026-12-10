@@ -6,6 +6,8 @@
 //
 // The create response is the only one carrying the proxy password and the
 // session aliases: keep them server-side, never in tool results or logs.
+// Saved cards (payment-cards.ts) use the same client with a second, create-only
+// service account whose tokens go to the owner's browser.
 
 import type { Env } from './index.ts';
 
@@ -166,10 +168,7 @@ export class Vgs {
     this.f = cfg.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  private async token(): Promise<string> {
-    const now = Date.now();
-    const cached = tokens.get(this.cfg.clientId);
-    if (cached && cached.expiresAt - 60_000 > now) return cached.token;
+  private async fetchToken(): Promise<{ token: string; expiresIn: number }> {
     const res = await this.f(AUTH_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -192,11 +191,43 @@ export class Vgs {
         `VGS sign-in failed: ${res.status}`
       );
     }
-    tokens.set(this.cfg.clientId, {
-      token: body.access_token,
-      expiresAt: now + (body.expires_in ?? 1200) * 1000
+    return { token: body.access_token, expiresIn: body.expires_in ?? 1200 };
+  }
+
+  private async token(): Promise<string> {
+    const now = Date.now();
+    const cached = tokens.get(this.cfg.clientId);
+    if (cached && cached.expiresAt - 60_000 > now) return cached.token;
+    const { token, expiresIn } = await this.fetchToken();
+    tokens.set(this.cfg.clientId, { token, expiresAt: now + expiresIn * 1000 });
+    return token;
+  }
+
+  /**
+   * A fresh token for the owner's browser, never cached: each form session
+   * gets its own, and the shared cache stays for our own calls.
+   */
+  async mintToken(): Promise<{ accessToken: string; expiresIn: number }> {
+    const { token, expiresIn } = await this.fetchToken();
+    return { accessToken: token, expiresIn };
+  }
+
+  /** A vaulted card's record (never the number), or null if VGS doesn't know it. */
+  async getCard(id: string): Promise<VgsCard | null> {
+    try {
+      const doc = await this.call<{ data?: VgsCard }>('GET', `/cards/${enc(id)}`);
+      return doc?.data ?? null;
+    } catch (err) {
+      if (err instanceof VgsError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Deletes a card from the vault; one that is already gone counts as deleted. */
+  async deleteCard(id: string): Promise<void> {
+    await this.call('DELETE', `/cards/${enc(id)}`).catch((err) => {
+      if (!(err instanceof VgsError && err.status === 404)) throw err;
     });
-    return body.access_token;
   }
 
   private async call<T>(method: string, path: string, body?: unknown): Promise<T | null> {
@@ -349,6 +380,23 @@ export class Vgs {
       caBundle: a.ca_bundle
     };
   }
+}
+
+/** A card record as VGS returns it: aliases and metadata only. */
+export interface VgsCard {
+  id: string;
+  attributes: {
+    pan_alias?: string;
+    cvc_alias?: string;
+    bin?: string;
+    last4?: string;
+    exp_month?: number | string;
+    exp_year?: number | string;
+    card_brand?: string;
+    enriched_attributes?: { card_properties?: { card_brand?: string } };
+    cardholder?: { name?: string };
+    meta?: Record<string, string>;
+  };
 }
 
 interface SessionDocument {
