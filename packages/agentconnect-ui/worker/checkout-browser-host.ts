@@ -17,7 +17,10 @@ const PlaywrightResult = z.object({
 });
 export type PlaywrightResult = z.infer<typeof PlaywrightResult>;
 
-const OpenBody = z.object({ caBundles: z.array(z.string()).optional() });
+const OpenBody = z.object({
+  caBundles: z.array(z.string()).optional(),
+  paymentHosts: z.array(z.string()).optional()
+});
 const ClaimBody = z.object({ actionId: z.string().min(1) });
 const HoldBody = z.object({ holdId: z.string().min(1), actionId: z.string().min(1) });
 const HoldId = z.object({ holdId: z.string().min(1) });
@@ -107,7 +110,7 @@ export class CheckoutBrowserHost {
     });
   }
 
-  private async open(caBundles: string[]): Promise<Response> {
+  private async open(caBundles: string[], paymentHosts: string[]): Promise<Response> {
     const container = this.container;
     if (!container) return json(503, { error: 'Containers are not enabled for this worker' });
     if (container.running) return json(409, { error: 'The browser is already open' });
@@ -138,6 +141,7 @@ export class CheckoutBrowserHost {
     await this.active();
     const started = await this.control('POST', '/browser', {
       caBundles,
+      paymentHosts,
       idleSeconds: IDLE_MS / 1000
     });
     if (!started.ok) await this.close();
@@ -248,8 +252,10 @@ export class CheckoutBrowserHost {
     const body = request.method === 'POST' || request.method === 'PUT' ? await request.text() : '';
     const data: unknown = body ? JSON.parse(body) : {};
     switch (route) {
-      case 'POST /open':
-        return this.open(OpenBody.safeParse(data).data?.caBundles ?? []);
+      case 'POST /open': {
+        const opened = OpenBody.safeParse(data).data;
+        return this.open(opened?.caBundles ?? [], opened?.paymentHosts ?? []);
+      }
       case 'POST /close':
         await this.close();
         return json(204);
@@ -345,10 +351,13 @@ export class ContainerBrowsers {
     return text ? (JSON.parse(text) as unknown) : null;
   }
 
-  /** A new browser, trusting these CA bundles; its id. */
-  async open(caBundles: string[] = []): Promise<string> {
+  /**
+   * A new browser, trusting these CA bundles; its id. `paymentHosts` are
+   * unreachable from it until a payment route covers them.
+   */
+  async open(caBundles: string[] = [], opts: { paymentHosts?: string[] } = {}): Promise<string> {
     const id = `cb_${crypto.randomUUID()}`;
-    await this.call(id, 'POST', '/open', { caBundles });
+    await this.call(id, 'POST', '/open', { caBundles, paymentHosts: opts.paymentHosts ?? [] });
     return id;
   }
 

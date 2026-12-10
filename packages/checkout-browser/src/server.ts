@@ -3,7 +3,9 @@
 // container was started with. Pages in the browser can't reach it: the route
 // proxy refuses loopback, and they don't know the token.
 //
-//   POST   /browser                {caBundles?, idleSeconds?}       start the browser
+//   POST   /browser                {caBundles?, paymentHosts?, idleSeconds?}
+//                                  start the browser; paymentHosts are refused
+//                                  until a payment route covers them (never direct)
 //   POST   /browser/run            {code, args?, timeoutSec?}       run a script
 //   PUT    /browser/payment-route  {proxyUrl, caBundle, hosts, noRestart?}
 //                                  pay through VGS, once per browser; answers
@@ -86,7 +88,9 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
         const b = await body(req);
         if (browser.open) throw new HttpError(409, 'The browser is already open');
         if (typeof b.idleSeconds === 'number' && b.idleSeconds > 0) idleMs = b.idleSeconds * 1000;
-        await browser.start(b.caBundles === undefined ? [] : strings(b.caBundles, 'caBundles'));
+        await browser.start(b.caBundles === undefined ? [] : strings(b.caBundles, 'caBundles'), {
+          paymentHosts: b.paymentHosts === undefined ? [] : strings(b.paymentHosts, 'paymentHosts')
+        });
         return [201, { open: true }];
       }
       case 'POST /browser/run': {
