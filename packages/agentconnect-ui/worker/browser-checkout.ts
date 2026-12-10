@@ -408,6 +408,13 @@ export class BrowserCheckouts {
     return Page.parse(await this.run(c, SNAPSHOT, settleMs !== undefined ? { settleMs } : {}));
   }
 
+  // Every store's payment hosts: the container refuses them until a payment
+  // routes them through VGS. The browser isn't bound to a store when it opens.
+  private paymentHosts(): string[] {
+    const stores = Object.values(this.config?.stores ?? {});
+    return [...new Set(stores.flatMap((s) => s.paymentHosts))];
+  }
+
   // The tenant's CA, trusted by the browser before its first page loads: a
   // restart to trust it later would reload the page and lose what was typed.
   // Without it paying fails closed (ca_changed), so browsing still opens.
@@ -440,7 +447,9 @@ export class BrowserCheckouts {
     const now = new Date(this.now()).toISOString();
     const c: BrowserCheckout = {
       id: `bco_${crypto.randomUUID()}`,
-      browserId: await this.browsers.open(await this.tenantCas()),
+      browserId: await this.browsers.open(await this.tenantCas(), {
+        paymentHosts: this.paymentHosts()
+      }),
       productUrl,
       description,
       status: 'browsing',

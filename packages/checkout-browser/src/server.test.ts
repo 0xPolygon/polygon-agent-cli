@@ -15,8 +15,10 @@ function fakeBrowser() {
   const calls: unknown[][] = [];
   const b = {
     open: false,
-    async start(ca: string[]) {
-      calls.push(['start', ca]);
+    async start(ca: string[], opts: { paymentHosts?: string[] } = {}) {
+      if (opts.paymentHosts?.includes('bad host'))
+        throw new RouteError('A payment host is not valid');
+      calls.push(['start', ca, opts.paymentHosts]);
       b.open = true;
     },
     async run(code: string, args: unknown, timeout: number) {
@@ -91,12 +93,23 @@ describe('control server', () => {
     expect((await call('DELETE', '/browser/payment-route')).status).toBe(204);
     expect((await call('DELETE', '/browser')).status).toBe(204);
     expect(calls).toEqual([
-      ['start', ['PEM']],
+      ['start', ['PEM'], []],
       ['run', 'return 1', { a: 1 }, 300],
       ['route', route, { noRestart: false }],
       ['unroute'],
       ['close']
     ]);
+  });
+
+  it('passes paymentHosts to the browser, and answers 400 without starting when they are bad', async () => {
+    const { call, calls, browser } = await serve();
+    expect((await call('POST', '/browser', { paymentHosts: 'pay.example' })).status).toBe(400);
+    expect((await call('POST', '/browser', { paymentHosts: [1] })).status).toBe(400);
+    expect((await call('POST', '/browser', { paymentHosts: ['bad host'] })).status).toBe(400);
+    expect(calls).toEqual([]);
+    expect(browser.open).toBe(false);
+    expect((await call('POST', '/browser', { paymentHosts: ['pay.example'] })).status).toBe(201);
+    expect(calls).toEqual([['start', [], ['pay.example']]]);
   });
 
   it('answers 409 for a busy browser and a route that needs a restart, 400 for a refused route', async () => {

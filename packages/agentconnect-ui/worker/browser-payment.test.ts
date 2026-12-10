@@ -118,6 +118,7 @@ function world() {
     trusted: [CA_FINGERPRINT],
     open: new Set<string>(),
     opened: [] as string[][],
+    openedHosts: [] as string[][],
     log: [] as string[],
     payArgs: [] as Record<string, unknown>[],
     // The next n scripts find the browser busy with another (a look in flight).
@@ -230,10 +231,11 @@ function world() {
       return {
         fetch: (url: string, init?: RequestInit) => {
           if (url.endsWith('/open')) {
-            const parsed: { caBundles?: string[] } = init?.body
+            const parsed: { caBundles?: string[]; paymentHosts?: string[] } = init?.body
               ? JSON.parse(String(init.body))
               : {};
             s.opened.push(parsed.caBundles ?? []);
+            s.openedHosts.push(parsed.paymentHosts ?? []);
           }
           return h.fetch(new Request(url, init));
         }
@@ -922,6 +924,24 @@ describe('opening a browser that can pay', () => {
     await t.start();
     expect(t.s.opened).toEqual([[CA], [CA]]);
     expect(t.v.s.proxyCas).toBe(1);
+  });
+
+  it("asks the container to refuse every store's payment hosts, even without VGS, and none when paying is off", async () => {
+    const two = config(CARD, STORE);
+    if (!two) throw new Error('config');
+    two.stores['https://other.example'] = {
+      ...STORE,
+      paymentHosts: ['pay.example.com', 'pay2.example.com']
+    };
+    const t = setup({ config: two });
+    await t.start();
+    expect(t.s.openedHosts).toEqual([['pay.example.com', 'pay2.example.com']]);
+    const noVgs = setup({ config: two, vgs: false });
+    await noVgs.start();
+    expect(noVgs.s.openedHosts).toEqual([['pay.example.com', 'pay2.example.com']]);
+    const off = setup({ config: null });
+    await off.start();
+    expect(off.s.openedHosts).toEqual([[]]);
   });
 
   it('still opens without the CA, and without VGS opens as before', async () => {

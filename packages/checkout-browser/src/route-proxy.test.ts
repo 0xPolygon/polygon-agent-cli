@@ -206,6 +206,82 @@ describe('RouteProxy', () => {
     vgs.server.close();
   });
 
+  it('refuses a payment host until it is routed, and again after the route is cleared', async () => {
+    const vgs = vgsHttp();
+    const vgsPort = await listen(vgs.server);
+    const proxy = new RouteProxy({
+      allowPrivate: true,
+      plainProxy: true,
+      lookup: async () => '127.0.0.1'
+    });
+    const port = await proxy.listen();
+    proxy.setPaymentHosts([PAY_HOST.toUpperCase()]);
+    const before = await tunnel(port, `${PAY_HOST}:${payPort}`);
+    expect(before.status).toBe(403);
+    before.sock.destroy();
+    // Other hosts are untouched.
+    const other = await tunnel(port, `other.example.com:${payPort}`);
+    expect(other.status).toBe(200);
+    other.sock.destroy();
+
+    proxy.setRoute({
+      proxyUrl: `http://RS1:${encodeURIComponent('p@ss:word')}@127.0.0.1:${vgsPort}`,
+      caBundle: ca.ca,
+      hosts: [PAY_HOST]
+    });
+    const routed = await tunnel(port, `${PAY_HOST}:443`);
+    expect(routed.status).toBe(200);
+    routed.sock.destroy();
+    expect(vgs.seen).toHaveLength(1);
+
+    proxy.setRoute(null);
+    const after = await tunnel(port, `${PAY_HOST}:${payPort}`);
+    expect(after.status).toBe(403);
+    after.sock.destroy();
+    expect(vgs.seen).toHaveLength(1);
+    await proxy.close();
+    vgs.server.close();
+  });
+
+  it('cuts open direct tunnels to a host once it is blocked', async () => {
+    const proxy = new RouteProxy({ allowPrivate: true, lookup: async () => '127.0.0.1' });
+    const port = await proxy.listen();
+    const open = await tunnel(port, `${PAY_HOST}:${payPort}`);
+    const other = await tunnel(port, `other.example.com:${payPort}`);
+    expect([open.status, other.status]).toEqual([200, 200]);
+    const closed = new Promise((resolve) => open.sock.once('close', resolve));
+    proxy.setPaymentHosts([PAY_HOST]);
+    await closed;
+    expect(other.sock.destroyed).toBe(false);
+    other.sock.destroy();
+    await proxy.close();
+  });
+
+  it('refuses plain http to a blocked payment host before any route', async () => {
+    const proxy = new RouteProxy({ allowPrivate: true, lookup: async () => '127.0.0.1' });
+    const port = await proxy.listen();
+    proxy.setPaymentHosts([PAY_HOST]);
+    const status = await new Promise<number>((resolve) => {
+      const s = net.connect(port, '127.0.0.1', () =>
+        s.write(`GET http://${PAY_HOST}/ HTTP/1.1\r\nHost: ${PAY_HOST}\r\n\r\n`)
+      );
+      s.once('data', (c: Buffer) => {
+        resolve(Number(/HTTP\/1\.1 (\d{3})/.exec(c.toString())?.[1]));
+        s.destroy();
+      });
+    });
+    expect(status).toBe(403);
+    await proxy.close();
+  });
+
+  it('rejects payment hosts that are not host names', () => {
+    const proxy = new RouteProxy();
+    expect(() => proxy.setPaymentHosts(['pay.example.com/path'])).toThrow(RouteError);
+    expect(() =>
+      proxy.setPaymentHosts(Array.from({ length: 101 }, (_, i) => `h${i}.example`))
+    ).toThrow(RouteError);
+  });
+
   it('refuses plain http to a payment host', async () => {
     const proxy = new RouteProxy({ allowPrivate: true, plainProxy: true });
     const port = await proxy.listen();
