@@ -22,6 +22,8 @@ export type MoneyCode =
   | 'rate_limited'
   // A card payment pressed pay but the store didn't confirm: never retried
   | 'payment_unconfirmed'
+  // A card payment ended in a refusal or never started the card: final, nothing was charged
+  | 'payment_failed'
   // Polymarket
   | 'region_blocked'
   | 'region_close_only'
