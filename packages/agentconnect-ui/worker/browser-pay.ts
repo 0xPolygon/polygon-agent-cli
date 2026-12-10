@@ -30,7 +30,8 @@ export interface BrowserPay {
   summary: string;
   storeName: string;
   paymentHosts: string[];
-  card: { brand: string; last4: string };
+  // id is the owner's saved card; absent for the fallback demo card.
+  card: { id?: string; brand: string; last4: string };
 }
 
 // Which tab a script works on. Before the payment: the last one, as the agent
