@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import type { RemoteAccessClient } from '@polygonlabs/oms-wallet';
 
+import type { VgsCard } from '../vgs.ts';
 import type { KeyRecord, KeyResponse, KeyStorage } from './agent-key.ts';
 
+import { CardError, PaymentCards } from '../payment-cards.ts';
+import { SealedKv } from '../store.ts';
+import { resetVgsTokenCache, Vgs } from '../vgs.ts';
 import { AgentKey } from './agent-key.ts';
 import { MoneyError } from './errors.ts';
 import { buildPlan, planToJson } from './plan.ts';
@@ -358,5 +362,253 @@ describe('AgentKey card payments in a browser checkout', () => {
       ok: false,
       error: { code: 'invalid_input' }
     });
+  });
+});
+
+describe('AgentKey card payments that need a security code', () => {
+  const PAY_CVC = {
+    op: 'browser_pay',
+    checkoutId: 'bco_1',
+    browserId: 'cb_1',
+    origin: 'https://shop.example',
+    url: 'https://shop.example/pay',
+    totalMinor: 3650,
+    currency: 'USD',
+    description: 'A jacket',
+    summary: 'Total $36.50',
+    storeName: 'Shop',
+    paymentHosts: ['pay.example.com'],
+    card: { id: 'card_1', brand: 'Mastercard', last4: '4574' },
+    cvcRequired: true
+  };
+
+  async function proposed(freshCvc?: () => Promise<{ alias: string; at: string }>) {
+    const t = setup();
+    const seen: unknown[] = [];
+    t.key.browserPayer = () => ({
+      payApproved: async (req) => {
+        seen.push(req);
+        return { status: 'paid' };
+      }
+    });
+    const asked: { cardId: string; baseline: string | null; since: string }[] = [];
+    t.key.cardsFor = () => ({
+      cvcToken: async () => ({ accessToken: 'jwt', expiresIn: 1200 }),
+      cvcBaseline: async () => 'tok_base',
+      freshCvc: async (p) => {
+        asked.push(p);
+        if (!freshCvc) throw new Error('not reached');
+        return freshCvc();
+      }
+    });
+    await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const res = (await t.ask({
+      op: 'propose',
+      wallet: WALLET,
+      appName: 'Claude',
+      request: PAY_CVC
+    })) as { value: { actionId: string } };
+    return { ...t, id: res.value.actionId, seen, asked };
+  }
+
+  it('does not approve without the code, and leaves the request pending', async () => {
+    const t = await proposed();
+    expect(await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_input' }
+    });
+    expect(await t.ask({ op: 'action', wallet: WALLET, id: t.id })).toMatchObject({
+      value: { status: 'pending' }
+    });
+    await t.key.idle();
+    expect(t.seen).toEqual([]);
+  });
+
+  it('pays with the alias it read back from VGS, never one the browser sent', async () => {
+    const t = await proposed(async () => ({ alias: 'tok_read_back', at: START.toISOString() }));
+    await t.ask({
+      op: 'decide',
+      wallet: WALLET,
+      id: t.id,
+      approve: true,
+      cvcEntered: true,
+      cvc: { alias: 'tok_from_browser', at: START.toISOString() }
+    });
+    await t.key.idle();
+    expect(t.seen).toMatchObject([{ cvc: { alias: 'tok_read_back' } }]);
+    expect(t.asked).toEqual([
+      { cardId: 'card_1', baseline: 'tok_base', since: START.toISOString() }
+    ]);
+  });
+
+  it('stays pending when VGS cannot confirm a code was set', async () => {
+    const t = await proposed(async () => {
+      throw new CardError(409, 'cvc_not_saved', "We couldn't confirm the security code.");
+    });
+    expect(
+      await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true, cvcEntered: true })
+    ).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await t.ask({ op: 'action', wallet: WALLET, id: t.id })).toMatchObject({
+      value: { status: 'pending' }
+    });
+  });
+
+  it('shows the page the card and the vault to use, never the alias, and declines without a code', async () => {
+    const t = await proposed(async () => ({ alias: 'tok_secret_alias', at: START.toISOString() }));
+    const pending = await t.ask({ op: 'action', wallet: WALLET, id: t.id });
+    expect(pending).toMatchObject({ value: { cvc: { cardId: 'card_1' } } });
+    await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true, cvcEntered: true });
+    const after = await t.ask({ op: 'action', wallet: WALLET, id: t.id });
+    expect(JSON.stringify([pending, after])).not.toContain('tok_secret_alias');
+    const other = await proposed();
+    expect(
+      await other.ask({ op: 'decide', wallet: WALLET, id: other.id, approve: false })
+    ).toMatchObject({ ok: true, value: { status: 'declined' } });
+  });
+
+  it('gives a code-field token only for a pending request that needs one', async () => {
+    const t = await proposed();
+    expect(await t.ask({ op: 'cvc_token', wallet: WALLET, id: t.id })).toMatchObject({
+      ok: true,
+      value: { accessToken: 'jwt' }
+    });
+    await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: false });
+    expect(await t.ask({ op: 'cvc_token', wallet: WALLET, id: t.id })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_input' }
+    });
+    // Another wallet's connection is not this one.
+    expect(
+      await t.ask({
+        op: 'cvc_token',
+        wallet: '0x00000000000000000000000000000000000000ee',
+        id: t.id
+      })
+    ).toMatchObject({ ok: false, error: { code: 'not_connected' } });
+  });
+});
+
+describe('AgentKey security codes against the real saved cards', () => {
+  const AUTH = 'https://auth.verygoodsecurity.com/auth/realms/vgs/protocol/openid-connect/token';
+  const PAY_CVC = {
+    op: 'browser_pay',
+    checkoutId: 'bco_1',
+    browserId: 'cb_1',
+    origin: 'https://shop.example',
+    url: 'https://shop.example/pay',
+    totalMinor: 3650,
+    currency: 'USD',
+    description: 'A jacket',
+    summary: 'Total $36.50',
+    storeName: 'Shop',
+    paymentHosts: ['pay.example.com'],
+    card: { id: 'card_1', brand: 'Mastercard', last4: '4574' },
+    cvcRequired: true
+  };
+
+  // VGS holding one card, whose attributes a test changes as an update at VGS would.
+  async function connected() {
+    const card: VgsCard = {
+      id: 'card_1',
+      attributes: {
+        pan_alias: 'tok_pan',
+        cvc_alias: 'tok_saved',
+        bin: '222269',
+        last4: '4574',
+        exp_month: 12,
+        exp_year: 2027,
+        card_brand: 'MASTERCARD',
+        cardholder: { name: 'Test Buyer' },
+        updated_at: START.toISOString()
+      },
+      meta: { owner_wallet: WALLET }
+    };
+    const fetchImpl = (async (input: RequestInfo | URL) =>
+      String(input) === AUTH
+        ? Response.json({ access_token: 'tok', expires_in: 1200 })
+        : String(input).endsWith('/cards/card_1')
+          ? Response.json({ data: card })
+          : Response.json({}, { status: 404 })) as typeof fetch;
+    const data = new Map<string, string>();
+    const kv = new SealedKv(
+      {
+        get: async (k: string) => data.get(k) ?? null,
+        put: async (k: string, v: string) => void data.set(k, v)
+      } as unknown as KVNamespace,
+      'test-credentials-key'
+    );
+    const vgs = (clientId: string) =>
+      new Vgs({ clientId, clientSecret: 's', vaultId: 'tnt', fetchImpl });
+    const cards = new PaymentCards(kv, WALLET, {
+      vgs: vgs('backend'),
+      collect: vgs('collect'),
+      cvc: vgs('cvc'),
+      now: () => START.getTime()
+    });
+    await cards.add('card_1');
+    const t = setup();
+    const seen: unknown[] = [];
+    t.key.browserPayer = () => ({
+      payApproved: async (req) => {
+        seen.push(req);
+        return { status: 'paid' };
+      }
+    });
+    t.key.cardsFor = () => cards;
+    await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const propose = async () =>
+      (
+        (await t.ask({ op: 'propose', wallet: WALLET, appName: 'Claude', request: PAY_CVC })) as {
+          value: { actionId: string };
+        }
+      ).value.actionId;
+    // An entry on the approval page: VGS keeps the alias for the same code and moves the update time.
+    let entries = 0;
+    const typeCode = (alias: string) => {
+      entries += 1;
+      card.attributes = {
+        ...card.attributes,
+        cvc_alias: alias,
+        updated_at: new Date(START.getTime() + entries * 1000).toISOString()
+      };
+    };
+    const approve = (id: string) =>
+      t.ask({ op: 'decide', wallet: WALLET, id, approve: true, cvcEntered: true });
+    return { ...t, seen, propose, typeCode, approve };
+  }
+
+  afterEach(() => resetVgsTokenCache());
+
+  it('refuses an approval that says a code was entered when none was set at VGS', async () => {
+    const t = await connected();
+    const id = await t.propose();
+    expect(await t.approve(id)).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    expect(await t.ask({ op: 'action', wallet: WALLET, id })).toMatchObject({
+      value: { status: 'pending' }
+    });
+  });
+
+  it('pays two open approvals on one card only with a code typed for each', async () => {
+    const t = await connected();
+    const a = await t.propose();
+    const b = await t.propose();
+    // The owner's real code is the same both times, so VGS gives the same alias.
+    t.typeCode('tok_100');
+    expect(await t.approve(a)).toMatchObject({ ok: true });
+    expect(await t.approve(b)).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    t.typeCode('tok_100');
+    expect(await t.approve(b)).toMatchObject({ ok: true });
+    await t.key.idle();
+    expect(t.seen).toMatchObject([{ cvc: { alias: 'tok_100' } }, { cvc: { alias: 'tok_100' } }]);
+  });
+
+  it('runs once when the same approval is sent twice', async () => {
+    const t = await connected();
+    const id = await t.propose();
+    t.typeCode('tok_typed');
+    const [first, second] = await Promise.all([t.approve(id), t.approve(id)]);
+    expect([first.ok, second.ok].filter(Boolean)).toHaveLength(1);
+    await t.key.idle();
+    expect(t.seen).toHaveLength(1);
   });
 });

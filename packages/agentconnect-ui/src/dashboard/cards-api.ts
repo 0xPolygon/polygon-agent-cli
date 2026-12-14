@@ -44,6 +44,11 @@ export async function fetchCards(): Promise<CardsState> {
   return { state: 'ready', cards, collect };
 }
 
+/** A token that can only update cards, for the approval page's code field. */
+export async function fetchCvcToken(url: string): Promise<string> {
+  return (await post(url, {}, TokenReply)).accessToken;
+}
+
 export async function fetchCollectToken(): Promise<{ accessToken: string; expiresIn: number }> {
   return post('/api/cards/token', {}, TokenReply);
 }

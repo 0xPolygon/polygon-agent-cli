@@ -2,8 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { FieldStates, SaveFailure } from '../dashboard/cards.js';
 
-import { fetchCollectToken } from '../dashboard/cards-api.js';
-import { createdCardId, fieldsFailure, vaultFailure } from '../dashboard/cards.js';
+import { fetchCollectToken, fetchCvcToken } from '../dashboard/cards-api.js';
+import {
+  createdCardId,
+  CVC_SAVE_FAILED,
+  cvcSaveFailure,
+  fieldsFailure,
+  vaultFailure
+} from '../dashboard/cards.js';
 
 // Pinned: the form API differs between major versions.
 const SCRIPT_URL = 'https://js.verygoodvault.com/vgs-collect/4.0.2/vgs-collect.js';
@@ -26,6 +32,8 @@ interface CollectForm {
     onResponse: (status: number, body: unknown) => void,
     onInvalidFields: (fields: unknown) => void
   ): unknown;
+  // Needs the cards:update scope; resolves with the vault's HTTP reply ({ status, data }).
+  updateCard(options: { cardId: string }): Promise<unknown>;
 }
 
 interface SessionOptions {
@@ -91,6 +99,27 @@ const FIELD_CSS = {
 // Collect's own CVC rules include `required`, which fails the whole save when it is left empty.
 const OPTIONAL_CVC = ['/^(\\d{3,4})?$/'];
 
+async function openSession({
+  connection,
+  authHandler,
+  stateCallback
+}: {
+  connection: CollectConnection;
+  authHandler: () => Promise<string>;
+  stateCallback: (state: FieldStates) => void;
+}): Promise<CollectForm> {
+  await loadScript();
+  const collect = window.VGSCollect;
+  if (!collect) throw new Error('The card form could not be loaded.');
+  return collect.session({
+    vaultId: connection.vaultId,
+    env: connection.environment,
+    formId: 'default',
+    authHandler,
+    stateCallback
+  });
+}
+
 /** Mounts VGS Collect's hosted fields, so card details go from the browser to VGS and never through us. */
 export function useVgsCollect({
   connection,
@@ -108,13 +137,8 @@ export function useVgsCollect({
     const nodes = Object.values(mounts).map((s) => document.querySelector(s));
     void (async () => {
       try {
-        await loadScript();
-        const collect = window.VGSCollect;
-        if (!collect) throw new Error('The card form could not be loaded.');
-        const form = await collect.session({
-          vaultId: connection.vaultId,
-          env: connection.environment,
-          formId: 'default',
+        const form = await openSession({
+          connection,
           authHandler: () => fetchCollectToken().then((t) => t.accessToken),
           stateCallback: (s) => !cancelled && setStates({ ...s })
         });
@@ -171,4 +195,70 @@ export function useVgsCollect({
     });
 
   return { status, states, createCard };
+}
+
+/**
+ * Mounts one security code field on the approval page. The code goes from the
+ * browser to VGS as an update of the saved card; this site never sees it.
+ */
+export function useVgsCvc({
+  connection,
+  mount,
+  tokenUrl
+}: {
+  connection: CollectConnection;
+  mount: string;
+  tokenUrl: string;
+}) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [states, setStates] = useState<FieldStates>({});
+  const formRef = useRef<CollectForm | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const node = document.querySelector(mount);
+    void (async () => {
+      try {
+        const form = await openSession({
+          connection,
+          authHandler: () => fetchCvcToken(tokenUrl),
+          stateCallback: (s) => !cancelled && setStates({ ...s })
+        });
+        if (cancelled) return;
+        // Collect's own CVC rules include `required`, which is what this field needs.
+        form.cardCVCField(mount, {
+          css: FIELD_CSS,
+          placeholder: '123',
+          ariaLabel: 'Security code'
+        });
+        formRef.current = form;
+        setStatus('ready');
+      } catch (e) {
+        console.warn(e);
+        if (!cancelled) setStatus('failed');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      formRef.current = null;
+      node?.replaceChildren();
+    };
+  }, [connection.vaultId, connection.environment, tokenUrl]);
+
+  /** Resolves once VGS has the new code on the card; a failure carries words for the owner, no card data. */
+  const updateCard = async (cardId: string): Promise<void> => {
+    const form = formRef.current;
+    if (!form) throw new Error('The security code field is not ready.');
+    let reply: unknown;
+    try {
+      reply = await form.updateCard({ cardId });
+    } catch (e) {
+      console.warn('VGS Collect did not update the card', e);
+      throw new Error(CVC_SAVE_FAILED);
+    }
+    const failure = cvcSaveFailure(reply);
+    if (failure) throw new Error(failure);
+  };
+
+  return { status, states, updateCard };
 }

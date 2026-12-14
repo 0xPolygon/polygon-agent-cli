@@ -2,10 +2,12 @@ import { Button } from '@polygonlabs/design-system';
 
 interface ApproveActionsProps {
   busy: boolean;
+  // False while a required security code is missing.
+  canApprove?: boolean;
   onDecide: (approve: boolean) => void;
 }
 
-export function ApproveActions({ busy, onDecide }: ApproveActionsProps) {
+export function ApproveActions({ busy, canApprove = true, onDecide }: ApproveActionsProps) {
   return (
     <div className="grid grid-cols-2 gap-3">
       <Button
@@ -21,7 +23,7 @@ export function ApproveActions({ busy, onDecide }: ApproveActionsProps) {
       <Button
         type="button"
         size="lg"
-        disabled={busy}
+        disabled={busy || !canApprove}
         onClick={() => onDecide(true)}
         className="justify-center"
       >

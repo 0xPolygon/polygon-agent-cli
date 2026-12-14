@@ -42,6 +42,7 @@ import {
   ConnectEmailStartBody,
   ConnectGoogleFinishBody,
   ConnectGoogleStartBody,
+  CvcActionView,
   EmailFinishBody,
   EmailStartBody,
   GoogleFinishBody,
@@ -87,6 +88,11 @@ export interface Env {
   // it, saving cards is hidden.
   VGS_COLLECT_CLIENT_ID?: string;
   VGS_COLLECT_CLIENT_SECRET?: string;
+  // VGS service account that may only update cards (scope cards:update): its
+  // short-lived tokens let the owner's browser set a fresh CVC on the approval
+  // page. Without it, a store that needs a security code can't be paid with a saved card.
+  VGS_CVC_CLIENT_ID?: string;
+  VGS_CVC_CLIENT_SECRET?: string;
   // Paying in a browser checkout (worker/browser-pay-config.ts), staging only:
   // the hand-vaulted card's aliases (JSON) and the stores it may be used at
   // with their payment hosts (JSON, store origin to hosts).
@@ -516,11 +522,11 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
     return fail(503, 'mcp_unavailable', 'Connecting agents is not configured on this deployment');
   }
   const m =
-    /^\/api\/actions\/([0-9a-f]{32})\/([0-9a-f]{24})(\/signin\/(email|google)\/(start|finish))?$/.exec(
+    /^\/api\/actions\/([0-9a-f]{32})\/([0-9a-f]{24})(\/cvc-token|\/signin\/(email|google)\/(start|finish))?$/.exec(
       path
     );
   if (!m) return fail(404, 'not_found', 'No such request');
-  const [, keyId, actionId, , method, step] = m;
+  const [, keyId, actionId, suffix, method, step] = m;
   const key = agentKey(env.AGENT_KEYS, keyId);
   const answer = (res: Awaited<ReturnType<typeof key>>) => {
     if (res.ok) return json(res.value);
@@ -567,8 +573,25 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
     if (req.method === 'POST') {
       await key({ op: 'owner_seen', wallet: owner.wallet, region: ownerRegion(req) });
     }
-    if (req.method === 'GET')
-      return answer(await key({ op: 'action', wallet: owner.wallet, id: actionId }));
+    if (suffix === '/cvc-token') {
+      if (req.method !== 'POST') return fail(405, 'method_not_allowed', 'Use POST');
+      return answer(await key({ op: 'cvc_token', wallet: owner.wallet, id: actionId }));
+    }
+    if (req.method === 'GET') {
+      const view = await key({ op: 'action', wallet: owner.wallet, id: actionId });
+      // The code field's form needs the vault it saves to, as the add-card form does.
+      const asksForCvc = view.ok ? CvcActionView.safeParse(view.value) : null;
+      if (asksForCvc?.success) {
+        return json({
+          ...asksForCvc.data,
+          cvc: {
+            ...asksForCvc.data.cvc,
+            collect: { vaultId: env.VGS_VAULT_ID, environment: 'sandbox' }
+          }
+        });
+      }
+      return answer(view);
+    }
     if (req.method !== 'POST') return fail(405, 'method_not_allowed', 'Use GET or POST');
     const body = parse(ActionDecideBody, await readBody(req));
     const view = await key({ op: 'action', wallet: owner.wallet, id: actionId });
@@ -582,7 +605,8 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
           op: 'decide',
           wallet: owner.wallet,
           id: actionId,
-          approve: body.approve === true
+          approve: body.approve === true,
+          ...(body.cvcEntered ? { cvcEntered: true } : {})
         })
       );
     }

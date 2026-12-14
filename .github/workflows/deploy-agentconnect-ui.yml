@@ -80,6 +80,11 @@ jobs:
           VGS_VAULT_ID: ${{ secrets.VGS_VAULT_ID }}
           VGS_CLIENT_ID: ${{ secrets.VGS_CLIENT_ID }}
           VGS_CLIENT_SECRET: ${{ secrets.VGS_CLIENT_SECRET }}
+          # Browser-side VGS accounts: add-card (cards:create) and the approval page's code field (cards:update).
+          VGS_COLLECT_CLIENT_ID: ${{ secrets.VGS_COLLECT_CLIENT_ID }}
+          VGS_COLLECT_CLIENT_SECRET: ${{ secrets.VGS_COLLECT_CLIENT_SECRET }}
+          VGS_CVC_CLIENT_ID: ${{ secrets.VGS_CVC_CLIENT_ID }}
+          VGS_CVC_CLIENT_SECRET: ${{ secrets.VGS_CVC_CLIENT_SECRET }}
           # The hand-vaulted card's aliases and the stores it may be used at (worker/browser-pay-config.ts).
           VGS_DEMO_CARD: ${{ secrets.VGS_DEMO_CARD }}
           VGS_DEMO_STORES: ${{ secrets.VGS_DEMO_STORES }}
