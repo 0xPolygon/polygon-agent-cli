@@ -324,6 +324,20 @@ describe('MCP money tools', () => {
     expect(asked).toHaveLength(0);
   });
 
+  it('never shows the agent which card an approval will use', async () => {
+    const { ns } = keys({
+      ok: true,
+      value: { actionId: 'a1', status: 'pending', cvc: { cardId: 'card_secret' } }
+    });
+    const r = await call(
+      { ...env(), AGENT_KEYS: ns },
+      'get_action',
+      { ...OWNER, keyId: 'k1' },
+      { action_id: 'a1' }
+    );
+    expect(r.structuredContent).toEqual({ actionId: 'a1', status: 'pending' });
+  });
+
   it('lets ChatGPT read and quote without approval', async () => {
     const { ns, asked } = keys({ ok: true, value: { allowanceUsd: 10 } });
     await call({ ...env(), AGENT_KEYS: ns }, 'get_allowance', { ...OPENAI, keyId: 'k1' });

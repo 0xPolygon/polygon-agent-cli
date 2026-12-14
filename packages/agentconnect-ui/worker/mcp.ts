@@ -992,6 +992,10 @@ async function callTool(
   if (res.ok && request.op === 'earn_withdraw') {
     return { value: pendingApproval(res.value, props.keyId, origin) };
   }
+  // The approval page needs the card id to ask for its code; the agent never does.
+  if (res.ok && request.op === 'action' && typeof res.value === 'object' && res.value !== null) {
+    return { value: Object.fromEntries(Object.entries(res.value).filter(([k]) => k !== 'cvc')) };
+  }
   return res.ok ? { value: res.value } : { value: res.error, isError: true };
 }
 
