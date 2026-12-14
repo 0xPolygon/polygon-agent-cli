@@ -154,6 +154,19 @@ describe('createRevealSession', () => {
     expect((err as Error).message).not.toContain('Host not allowed');
   });
 
+  it('keeps only a code-shaped error code, since an odd one can echo card data', async () => {
+    const { vgs } = fakeVgs([
+      { status: 400, body: { error: 'invalid value 5186151234563279' } },
+      { status: 409, body: { errors: [{ code: 'mastercard_upstream_error' }] } }
+    ]);
+    await expect(vgs.volatileAliases(['5186151234563279'])).rejects.toMatchObject({
+      code: 'vgs_error'
+    });
+    await expect(vgs.volatileAliases(['5186151234563279'])).rejects.toMatchObject({
+      code: 'mastercard_upstream_error'
+    });
+  });
+
   it('ends a session it cannot use: no proxy, a missing card, or a card without its number', async () => {
     const proxy = CREATED.data.attributes.proxy;
     for (const attributes of [

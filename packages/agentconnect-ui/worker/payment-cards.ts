@@ -7,7 +7,7 @@ import type { Env } from './index.ts';
 import type { VgsCard } from './vgs.ts';
 
 import { demoCard } from './browser-pay-config.ts';
-import { logError } from './log.ts';
+import { logError, logWarn } from './log.ts';
 import { SealedKv } from './store.ts';
 import { Vgs, VgsError } from './vgs.ts';
 
@@ -45,6 +45,8 @@ export interface StoredCard {
   owned?: boolean;
   // VGS update times (updated_at) that have paid an approval, kept an hour: one code entry pays once.
   claimedCvcUpdates?: string[];
+  // The card's Mastercard agent token at VGS: payments then use the token and a one-time code, not the number and CVC.
+  agentTokenId?: string;
   createdAt: string;
 }
 
@@ -75,6 +77,26 @@ export class CardError extends Error {
     super(message);
   }
 }
+
+/** What one approved agent-token purchase types: aliases (for an hour) and display fields only. */
+export interface AgentTokenPayment {
+  // The token this was made from: paying checks the card still has it.
+  tokenId: string;
+  numberAlias: string;
+  codeAlias: string;
+  bin: string;
+  length: number;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  at: string;
+}
+
+// The network wants the amount's currency as an ISO 4217 number. Only these (all with cents) pay by
+// token; other currencies pay with the card's number and CVC.
+const CURRENCY_NUMERIC: Record<string, string> = { USD: '840', EUR: '978', GBP: '826' };
+
+export const agentTokenPays = (currency: string) => currency.toUpperCase() in CURRENCY_NUMERIC;
 
 export const registryKey = (wallet: string) => `payment-cards:${wallet.toLowerCase()}`;
 
@@ -217,8 +239,16 @@ export class PaymentCards {
     return cards.find((c) => c.id === defaultId) ?? null;
   }
 
-  /** Verifies the card with VGS, then stores what VGS says about it. */
-  async add(cardId: string): Promise<{ card: CardView; created: boolean }> {
+  /**
+   * Verifies the card with VGS, then stores what VGS says about it. A
+   * Mastercard the owner just saved is also enrolled for an agent token, which
+   * needs the card's full details while VGS still holds them and the owner's
+   * email; without either it pays with its number and CVC as before.
+   */
+  async add(
+    cardId: string,
+    opts: { email?: string | null } = {}
+  ): Promise<{ card: CardView; created: boolean }> {
     if (!CARD_ID.test(cardId)) {
       throw new CardError(400, 'invalid_card_id', 'That is not a card id.');
     }
@@ -257,9 +287,17 @@ export class PaymentCards {
     if (reg.cards.length >= MAX_CARDS) {
       throw new CardError(409, 'too_many_cards', `At most ${MAX_CARDS} cards. Remove one first.`);
     }
+    if (owned && !opts.email && base.brand === 'MASTERCARD') {
+      logWarn('Saved a Mastercard without an agent token: the sign-in has no email');
+    }
+    const agentTokenId =
+      owned && opts.email && base.brand === 'MASTERCARD' && base.panAlias !== this.deps.demoPanAlias
+        ? await this.enrol({ cardId, email: opts.email })
+        : null;
     const stored: StoredCard = {
       ...base,
       owned,
+      ...(agentTokenId ? { agentTokenId } : {}),
       ...(vgsCard.attributes.cvc_alias
         ? { cvcAlias: vgsCard.attributes.cvc_alias, cvcAliasAt: new Date(now).toISOString() }
         : {})
@@ -289,6 +327,9 @@ export class PaymentCards {
     if (!card) throw new CardError(404, 'card_not_found', 'No such card.');
     // The vault's duplicate check can hand the fallback card back as a saved one: deleting it would break the fallback.
     if (card.owned === true && card.panAlias !== this.deps.demoPanAlias) {
+      const tokenId = card.agentTokenId;
+      // Best effort: a token left behind can't pay without its card, and must not block removing it.
+      if (tokenId) await this.dropToken({ cardId: id, tokenId });
       await viaVgs(() => this.deps.vgs.deleteCard(id));
     }
     const cards = reg.cards.filter((c) => c.id !== id);
@@ -298,6 +339,80 @@ export class PaymentCards {
     };
     await this.kv.put(this.name, next);
     return this.views(next);
+  }
+
+  // Best effort: a card that can't be enrolled still saves, and pays with its number and CVC.
+  private async enrol(params: { cardId: string; email: string }): Promise<string | null> {
+    try {
+      const { id, ready } = await this.deps.vgs.enrolAgentToken(params);
+      // One that needs the cardholder (OTP) is no use to an agent: delete it now, while we hold its id.
+      if (id && !ready) await this.dropToken({ cardId: params.cardId, tokenId: id });
+      return ready ? id : null;
+    } catch (err) {
+      logError('Enrolling a card for an agent token failed', {
+        status: err instanceof VgsError ? err.status : undefined,
+        code: err instanceof VgsError ? err.code : 'network'
+      });
+      return null;
+    }
+  }
+
+  private async dropToken(params: { cardId: string; tokenId: string }): Promise<void> {
+    await this.deps.vgs.deleteAgentToken(params).catch((err) =>
+      logError('Deleting an agent token failed', {
+        status: err instanceof VgsError ? err.status : undefined,
+        code: err instanceof VgsError ? err.code : 'network'
+      })
+    );
+  }
+
+  /**
+   * Turns the card's agent token into what one approved purchase types: the
+   * token's number and a one-time code, vaulted for an hour as aliases. Only
+   * the aliases leave this method; `at` stamps when they were made.
+   */
+  async agentCredential(params: {
+    cardId: string;
+    totalMinor: number;
+    currency: string;
+    merchantName: string;
+    merchantUrl: string;
+  }): Promise<AgentTokenPayment> {
+    const { cardId, totalMinor, currency, merchantName, merchantUrl } = params;
+    const stored = await this.get(cardId);
+    const tokenId = stored?.agentTokenId;
+    if (!stored || !tokenId) throw new CardError(404, 'card_not_found', 'No such card.');
+    const numeric = CURRENCY_NUMERIC[currency.toUpperCase()];
+    if (!numeric) {
+      throw new CardError(
+        422,
+        'currency_unsupported',
+        "This card's agent token can't pay in this currency."
+      );
+    }
+    const credential = await viaVgs(() =>
+      this.deps.vgs.agentCredential({
+        cardId,
+        tokenId,
+        amount: { value: totalMinor / 100, currencyNumeric: numeric },
+        merchantName,
+        merchantUrl
+      })
+    );
+    const [numberAlias, codeAlias] = await viaVgs(() =>
+      this.deps.vgs.volatileAliases([credential.number, credential.code])
+    );
+    return {
+      tokenId,
+      numberAlias,
+      codeAlias,
+      bin: credential.number.slice(0, 6),
+      length: credential.number.length,
+      last4: credential.number.slice(-4),
+      expMonth: credential.expMonth,
+      expYear: credential.expYear,
+      at: new Date(this.now()).toISOString()
+    };
   }
 
   /** A short-lived token, for the browser's add-card form only. */

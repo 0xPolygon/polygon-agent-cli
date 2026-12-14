@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RemoteAccessClient } from '@polygonlabs/oms-wallet';
 
@@ -399,6 +399,9 @@ describe('AgentKey card payments that need a security code', () => {
         asked.push(p);
         if (!freshCvc) throw new Error('not reached');
         return freshCvc();
+      },
+      agentCredential: async () => {
+        throw new Error('not reached');
       }
     });
     await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
@@ -485,6 +488,247 @@ describe('AgentKey card payments that need a security code', () => {
         id: t.id
       })
     ).toMatchObject({ ok: false, error: { code: 'not_connected' } });
+  });
+});
+
+describe('AgentKey card payments with an agent token', () => {
+  const TOKEN = {
+    tokenId: 'agt_1',
+    numberAlias: 'tok_dpan',
+    codeAlias: 'tok_code',
+    bin: '518615',
+    length: 16,
+    last4: '3279',
+    expMonth: 1,
+    expYear: 2030,
+    at: START.toISOString()
+  };
+  const PAY_TOKEN = {
+    op: 'browser_pay',
+    checkoutId: 'bco_1',
+    browserId: 'cb_1',
+    origin: 'https://shop.example',
+    url: 'https://shop.example/pay',
+    totalMinor: 3650,
+    currency: 'USD',
+    description: 'A jacket',
+    summary: 'Total $36.50',
+    storeName: 'Shop',
+    paymentHosts: ['pay.example.com'],
+    card: { id: 'card_1', brand: 'MASTERCARD', last4: '4582' },
+    cvcRequired: false,
+    agentToken: true,
+    // A proposal can't bring its own token: only approving makes one.
+    token: { ...TOKEN, numberAlias: 'tok_from_proposal' }
+  };
+
+  async function proposed(credential: () => Promise<typeof TOKEN>) {
+    const t = setup();
+    const seen: unknown[] = [];
+    t.key.browserPayer = () => ({
+      payApproved: async (req) => {
+        seen.push(req);
+        return { status: 'paid' };
+      }
+    });
+    const asked: unknown[] = [];
+    t.key.cardsFor = () => ({
+      cvcToken: async () => ({ accessToken: 'jwt', expiresIn: 1200 }),
+      cvcBaseline: async () => 'tok_base',
+      freshCvc: async () => {
+        throw new Error('not reached');
+      },
+      agentCredential: async (p) => {
+        asked.push(p);
+        return credential();
+      }
+    });
+    await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const res = (await t.ask({
+      op: 'propose',
+      wallet: WALLET,
+      appName: 'Claude',
+      request: PAY_TOKEN
+    })) as { value: { actionId: string } };
+    return { ...t, id: res.value.actionId, seen, asked };
+  }
+
+  it('makes the one-time code on approval and pays with it, with no security code', async () => {
+    const t = await proposed(async () => TOKEN);
+    expect(await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true })).toMatchObject({
+      ok: true
+    });
+    await t.key.idle();
+    expect(t.seen).toMatchObject([{ token: { numberAlias: 'tok_dpan' } }]);
+    expect(t.asked).toEqual([
+      {
+        cardId: 'card_1',
+        totalMinor: 3650,
+        currency: 'USD',
+        merchantName: 'Shop',
+        merchantUrl: 'https://shop.example'
+      }
+    ]);
+  });
+
+  it('stays pending when the code cannot be made, and makes none when declined', async () => {
+    const t = await proposed(async () => {
+      throw new CardError(502, 'vgs_unavailable', 'The card service is unavailable. Try again.');
+    });
+    expect(await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true })).toMatchObject({
+      ok: false,
+      error: { code: 'upstream_unavailable' }
+    });
+    expect(await t.ask({ op: 'action', wallet: WALLET, id: t.id })).toMatchObject({
+      value: { status: 'pending' }
+    });
+    await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: false });
+    await t.key.idle();
+    expect(t.seen).toEqual([]);
+    expect(t.asked).toHaveLength(1);
+  });
+});
+
+describe('AgentKey agent-token payments through the real cards and VGS client', () => {
+  const AUTH = 'https://auth.verygoodsecurity.com/auth/realms/vgs/protocol/openid-connect/token';
+  const DPAN = '5186151234563279';
+  const DTVV = '731';
+  const PAY = {
+    op: 'browser_pay',
+    checkoutId: 'bco_1',
+    browserId: 'cb_1',
+    origin: 'https://shop.example',
+    url: 'https://shop.example/pay',
+    totalMinor: 3650,
+    currency: 'USD',
+    description: 'A jacket',
+    summary: 'Total $36.50',
+    storeName: 'Shop',
+    paymentHosts: ['pay.example.com'],
+    card: { id: 'card_1', brand: 'MASTERCARD', last4: '4582' },
+    cvcRequired: false,
+    agentToken: true
+  };
+
+  // VGS over HTTP: the card, its enrolment, a credential, and the vault's aliases (or an error echoing what was sent).
+  async function connected() {
+    const s = { aliasesFail: false };
+    const card: VgsCard = {
+      id: 'card_1',
+      attributes: {
+        pan_alias: 'tok_pan',
+        bin: '222269',
+        last4: '4582',
+        exp_month: 7,
+        exp_year: 2027,
+        card_brand: 'MASTERCARD',
+        cardholder: { name: 'Test Buyer' }
+      },
+      meta: { owner_wallet: WALLET }
+    };
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === AUTH) return Response.json({ access_token: 'tok', expires_in: 1200 });
+      if (url.endsWith('/aliases')) {
+        return s.aliasesFail
+          ? Response.json(
+              { error: `bad value ${DPAN} ${DTVV}`, detail: init?.body },
+              { status: 400 }
+            )
+          : Response.json({
+              data: [{ aliases: [{ alias: 'tok_n' }] }, { aliases: [{ alias: 'tok_c' }] }]
+            });
+      }
+      if (url.endsWith('/cryptograms')) {
+        return Response.json({
+          data: {
+            attributes: {
+              status: 'COMPLETED',
+              network_token: DPAN,
+              exp_month: 1,
+              exp_year: 2030,
+              cryptogram: { value: DTVV }
+            }
+          }
+        });
+      }
+      if (url.endsWith('/agentic-tokens')) {
+        return Response.json({
+          data: {
+            id: 'agt_1',
+            attributes: { enrollment: { status: 'ACTIVE' }, cardholder_verification: 'none' }
+          }
+        });
+      }
+      if (url.endsWith('/cards/card_1')) return Response.json({ data: card });
+      return Response.json({}, { status: 404 });
+    }) as typeof fetch;
+    const data = new Map<string, string>();
+    const kv = new SealedKv(
+      {
+        get: async (k: string) => data.get(k) ?? null,
+        put: async (k: string, v: string) => void data.set(k, v)
+      } as unknown as KVNamespace,
+      'test-credentials-key'
+    );
+    const vgs = (clientId: string) =>
+      new Vgs({ clientId, clientSecret: 's', vaultId: 'tnt', fetchImpl });
+    const cards = new PaymentCards(kv, WALLET, {
+      vgs: vgs('backend'),
+      collect: vgs('collect'),
+      now: () => START.getTime()
+    });
+    await cards.add('card_1', { email: 'owner@example.com' });
+    const t = setup();
+    const seen: unknown[] = [];
+    t.key.browserPayer = () => ({
+      payApproved: async (req) => {
+        seen.push(req);
+        return { status: 'paid' };
+      }
+    });
+    t.key.cardsFor = () => cards;
+    await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const id = (
+      (await t.ask({ op: 'propose', wallet: WALLET, appName: 'Claude', request: PAY })) as {
+        value: { actionId: string };
+      }
+    ).value.actionId;
+    return { ...t, s, seen, id };
+  }
+
+  // Everything that leaves the approval: replies, stored state and log lines.
+  const leaks = (text: string) => text.includes(DPAN) || text.includes(`"${DTVV}"`);
+
+  afterEach(() => {
+    resetVgsTokenCache();
+    vi.restoreAllMocks();
+  });
+
+  it('pays with aliases only, and keeps the token number and code out of replies and storage', async () => {
+    const logs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')];
+    const t = await connected();
+    const decided = await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true });
+    await t.key.idle();
+    expect(t.seen).toMatchObject([
+      { token: { numberAlias: 'tok_n', codeAlias: 'tok_c', last4: '3279' } }
+    ]);
+    const view = await t.ask({ op: 'action', wallet: WALLET, id: t.id });
+    const out = JSON.stringify([decided, view, [...t.storage.data], logs.map((l) => l.mock.calls)]);
+    expect(leaks(out)).toBe(false);
+  });
+
+  it('stays pending and logs no card data when vaulting the credential fails', async () => {
+    const logs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')];
+    const t = await connected();
+    t.s.aliasesFail = true;
+    const decided = await t.ask({ op: 'decide', wallet: WALLET, id: t.id, approve: true });
+    expect(decided).toMatchObject({ ok: false, error: { code: 'upstream_unavailable' } });
+    const view = await t.ask({ op: 'action', wallet: WALLET, id: t.id });
+    expect(view).toMatchObject({ value: { status: 'pending' } });
+    const out = JSON.stringify([decided, view, [...t.storage.data], logs.map((l) => l.mock.calls)]);
+    expect(leaks(out)).toBe(false);
+    expect(t.seen).toEqual([]);
   });
 });
 
