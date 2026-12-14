@@ -34,10 +34,42 @@ const vgsCard = (
   }
 });
 
+const activeToken = {
+  data: {
+    id: 'agt_1',
+    attributes: {
+      enrollment: { status: 'ACTIVE' },
+      cardholder_verification: 'none',
+      agentic_enrollment_required: false
+    }
+  }
+};
+const credential = {
+  data: {
+    attributes: {
+      status: 'COMPLETED',
+      network_token: '5186151234563279',
+      exp_month: 1,
+      exp_year: 2030,
+      cryptogram: { value: '123' }
+    }
+  }
+};
+const MC = { bin: '222269', last4: '4582', card_brand: 'MASTERCARD', ...mine };
+
 /** VGS as the cards use it: the vault's cards by id, recording every request. */
 function world(cards: VgsCard[]) {
   const vault = new Map(cards.map((c) => [c.id, c]));
-  const s = { requests: [] as string[], deleteStatus: 204, tokenClients: [] as string[] };
+  const s = {
+    requests: [] as string[],
+    deleteStatus: 204,
+    tokenClients: [] as string[],
+    // How VGS answers agent-token enrolment, and the cryptogram it returns.
+    enrol: { status: 201, body: activeToken as unknown },
+    tokenDeleteStatus: 204,
+    cryptogram: credential as unknown,
+    bodies: [] as unknown[]
+  };
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
@@ -45,8 +77,29 @@ function world(cards: VgsCard[]) {
       s.tokenClients.push(new URLSearchParams(String(init?.body)).get('client_id') ?? '');
       return Response.json({ access_token: 'tok', expires_in: 1200 });
     }
+    if (url.endsWith('/aliases')) {
+      const body = JSON.parse(String(init?.body)) as { data: { value: string }[] };
+      s.requests.push('POST aliases');
+      s.bodies.push(body);
+      return Response.json({
+        data: body.data.map((_, i) => ({ aliases: [{ alias: `tok_vol_${i}` }] }))
+      });
+    }
     const id = decodeURIComponent(url.split('/cards/')[1] ?? '');
     s.requests.push(`${method} ${id}`);
+    if (id.includes('/agentic-tokens')) {
+      if (init?.body) s.bodies.push(JSON.parse(String(init.body)));
+      if (method === 'DELETE') {
+        return s.tokenDeleteStatus === 204
+          ? new Response(null, { status: 204 })
+          : Response.json(
+              { errors: [{ code: 'mastercard_upstream_error' }] },
+              { status: s.tokenDeleteStatus }
+            );
+      }
+      if (id.endsWith('/cryptograms')) return Response.json(s.cryptogram, { status: 201 });
+      return Response.json(s.enrol.body, { status: s.enrol.status });
+    }
     if (method === 'DELETE') {
       return s.deleteStatus === 204
         ? new Response(null, { status: 204 })
@@ -361,5 +414,140 @@ describe('a fresh security code at approval', () => {
       t.cards.freshCvc({ cardId: 'card_b', baseline: null, since: SINCE })
     ).rejects.toMatchObject({ status: 404 });
     await expect(t.cards.cvcBaseline('card_b')).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('agent tokens', () => {
+  it('enrols an owned Mastercard when the owner has an email, and not other cards', async () => {
+    const t = setup([
+      vgsCard('card_mc', MC),
+      vgsCard('card_visa', mine),
+      vgsCard('card_mc_shared', { ...MC, meta: undefined, pan_alias: 'tok_pan_shared' }),
+      vgsCard('card_mc_no_email', { ...MC, pan_alias: 'tok_pan_no_email' })
+    ]);
+    await t.cards.add('card_mc', { email: 'owner@example.com' });
+    await t.cards.add('card_visa', { email: 'owner@example.com' });
+    await t.cards.add('card_mc_shared', { email: 'owner@example.com' });
+    await t.cards.add('card_mc_no_email', { email: null });
+    expect(t.s.requests.filter((r) => r.includes('agentic-tokens'))).toEqual([
+      'POST card_mc/agentic-tokens'
+    ]);
+    expect(t.s.bodies).toEqual([
+      { data: { type: 'agentic_tokens', attributes: { consumer_email: 'owner@example.com' } } }
+    ]);
+    expect((await t.cards.get('card_mc'))?.agentTokenId).toBe('agt_1');
+    expect((await t.cards.get('card_visa'))?.agentTokenId).toBeUndefined();
+  });
+
+  it('saves the card without a token when enrolment fails or needs the cardholder', async () => {
+    const t = setup([
+      vgsCard('card_mc', MC),
+      vgsCard('card_mc2', { ...MC, pan_alias: 'tok_pan_2' })
+    ]);
+    t.s.enrol = { status: 409, body: { errors: [{ code: 'mastercard_upstream_error' }] } };
+    expect((await t.cards.add('card_mc', { email: 'owner@example.com' })).created).toBe(true);
+    t.s.enrol = {
+      status: 201,
+      body: {
+        data: {
+          id: 'agt_2',
+          attributes: { ...activeToken.data.attributes, cardholder_verification: 'otp' }
+        }
+      }
+    };
+    await t.cards.add('card_mc2', { email: 'owner@example.com' });
+    // Not usable by an agent, so deleted at once rather than left behind.
+    expect(t.s.requests).toContain('DELETE card_mc2/agentic-tokens/agt_2');
+    expect((await t.cards.get('card_mc'))?.agentTokenId).toBeUndefined();
+    expect((await t.cards.get('card_mc2'))?.agentTokenId).toBeUndefined();
+  });
+
+  it("vaults the token's number and one-time code for an hour, and gives out only aliases", async () => {
+    const t = setup([vgsCard('card_mc', MC)]);
+    await t.cards.add('card_mc', { email: 'owner@example.com' });
+    const pay = await t.cards.agentCredential({
+      cardId: 'card_mc',
+      totalMinor: 3650,
+      currency: 'usd',
+      merchantName: 'Shop',
+      merchantUrl: 'https://shop.example'
+    });
+    expect(pay).toEqual({
+      tokenId: 'agt_1',
+      numberAlias: 'tok_vol_0',
+      codeAlias: 'tok_vol_1',
+      bin: '518615',
+      length: 16,
+      last4: '3279',
+      expMonth: 1,
+      expYear: 2030,
+      at: new Date(NOW).toISOString()
+    });
+    expect(t.s.bodies.slice(1)).toEqual([
+      {
+        data: {
+          type: 'cryptograms',
+          attributes: {
+            dynamic_data_type: 'DTVV',
+            transaction_amount: 36.5,
+            transaction_currency_code: '840',
+            merchant_name: 'Shop',
+            merchant_url: 'https://shop.example'
+          }
+        }
+      },
+      {
+        data: [
+          { value: '5186151234563279', format: 'UUID', storage: 'VOLATILE' },
+          { value: '123', format: 'UUID', storage: 'VOLATILE' }
+        ]
+      }
+    ]);
+  });
+
+  it('refuses a credential for a card without a token, or when VGS returns no usable one', async () => {
+    const t = setup([vgsCard('card_visa', mine), vgsCard('card_mc', MC)]);
+    await t.cards.add('card_visa', { email: 'owner@example.com' });
+    await t.cards.add('card_mc', { email: 'owner@example.com' });
+    const ask = (cardId: string) =>
+      t.cards.agentCredential({
+        cardId,
+        totalMinor: 100,
+        currency: 'USD',
+        merchantName: 'Shop',
+        merchantUrl: 'https://shop.example'
+      });
+    await expect(ask('card_visa')).rejects.toMatchObject({ code: 'card_not_found' });
+    await expect(
+      t.cards.agentCredential({
+        cardId: 'card_mc',
+        totalMinor: 100,
+        currency: 'CAD',
+        merchantName: 'Shop',
+        merchantUrl: 'https://shop.example'
+      })
+    ).rejects.toMatchObject({ code: 'currency_unsupported' });
+    expect(t.s.requests.some((r) => r.endsWith('/cryptograms'))).toBe(false);
+    t.s.cryptogram = { data: { attributes: { status: 'PENDING' } } };
+    await expect(ask('card_mc')).rejects.toMatchObject({ code: 'vgs_unavailable' });
+    expect(t.s.requests).not.toContain('POST aliases');
+  });
+
+  it("deletes the card's token at VGS before the card", async () => {
+    const t = setup([vgsCard('card_mc', MC)]);
+    await t.cards.add('card_mc', { email: 'owner@example.com' });
+    await t.cards.remove('card_mc');
+    expect(t.s.requests.slice(-2)).toEqual([
+      'DELETE card_mc/agentic-tokens/agt_1',
+      'DELETE card_mc'
+    ]);
+  });
+
+  it('still removes the card when VGS cannot delete its token', async () => {
+    const t = setup([vgsCard('card_mc', MC)]);
+    await t.cards.add('card_mc', { email: 'owner@example.com' });
+    t.s.tokenDeleteStatus = 409;
+    expect(await t.cards.remove('card_mc')).toEqual([]);
+    expect(t.s.requests.at(-1)).toBe('DELETE card_mc');
   });
 });

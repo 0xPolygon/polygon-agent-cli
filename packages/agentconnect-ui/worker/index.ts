@@ -477,7 +477,7 @@ export async function handleCardsApi(req: Request, env: Env, path: string): Prom
       }
       if (req.method === 'POST') {
         const { cardId } = parse(AddCardBody, await readBody(req));
-        const { card, created } = await cards.add(cardId);
+        const { card, created } = await cards.add(cardId, { email: owner.email });
         return json({ card }, created ? 201 : 200);
       }
       return fail(405, 'method_not_allowed', 'Use GET or POST');

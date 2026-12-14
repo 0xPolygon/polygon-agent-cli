@@ -301,7 +301,9 @@ export class AgentKey {
     wallet: string
   ) => { payApproved(req: BrowserPay, actionId: string): Promise<unknown> } | null;
   // The owner's saved cards (tests); the real ones otherwise.
-  cardsFor?: (wallet: string) => Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc'> | null;
+  cardsFor?: (
+    wallet: string
+  ) => Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc' | 'agentCredential'> | null;
 
   constructor(
     state: { storage: KeyStorage & { setAlarm?: (at: number) => Promise<void> } },
@@ -582,6 +584,14 @@ export class AgentKey {
           );
           patch = (r) => (r.op === 'browser_pay' ? { ...r, cvc: fresh } : r);
         }
+        // An agent-token card gets its one-time code now, so a failure also leaves it pending.
+        const tokenPay = req.approve ? await this.pendingAgentToken(req.id) : null;
+        if (tokenPay) {
+          const token = await this.withCards(record.wallet, (cards) =>
+            cards.agentCredential(tokenPay)
+          );
+          patch = (r) => (r.op === 'browser_pay' ? { ...r, token } : r);
+        }
         // Approving queues it and answers at once; it runs in the background,
         // as if the agent had asked, within the allowance like any spend.
         const action = await decideAction<SpendRequest>({
@@ -613,9 +623,26 @@ export class AgentKey {
       : null;
   }
 
+  // What a still-pending agent-token card payment needs for its one-time code, else null.
+  private async pendingAgentToken(id: string) {
+    const action = await loadAction<SpendRequest>(this.storage, id, this.now());
+    const r = action.request;
+    return action.status === 'pending' && r.op === 'browser_pay' && r.agentToken && r.card.id
+      ? {
+          cardId: r.card.id,
+          totalMinor: r.totalMinor,
+          currency: r.currency,
+          merchantName: r.storeName,
+          merchantUrl: r.origin
+        }
+      : null;
+  }
+
   private async withCards<T>(
     wallet: string,
-    use: (cards: Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc'>) => Promise<T>
+    use: (
+      cards: Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc' | 'agentCredential'>
+    ) => Promise<T>
   ): Promise<T> {
     const cards = (this.cardsFor ?? ((w) => paymentCards(this.env, w)))(wallet);
     if (!cards) throw new MoneyError({ code: 'not_set_up', message: "Cards aren't set up here." });
@@ -640,7 +667,8 @@ export class AgentKey {
   private async propose(record: KeyRecord, appName: string, request: SpendRequest) {
     const { title, details } = await this.describeSpend(record, request);
     // The code is set only by the worker, once the owner has typed one.
-    const asked = request.op === 'browser_pay' ? { ...request, cvc: undefined } : request;
+    const asked =
+      request.op === 'browser_pay' ? { ...request, cvc: undefined, token: undefined } : request;
     const cvcCard =
       request.op === 'browser_pay' && request.cvcRequired ? request.card.id : undefined;
     // When the card last changed at VGS: only a code set after this counts for this approval.
@@ -755,6 +783,15 @@ export class AgentKey {
         { label: 'Card', value: `${request.card.brand} ••••${request.card.last4}` },
         ...(request.cvcRequired && request.card.id
           ? [{ label: 'Security code', value: 'Entered by you below, used for this payment only' }]
+          : []),
+        ...(request.agentToken
+          ? [
+              {
+                label: 'Paid with',
+                value:
+                  "The card's Mastercard agent token: a one-time code is made when you approve, and the store sees the token's number, not your card's"
+              }
+            ]
           : []),
         { label: 'Card details go only to', value: request.paymentHosts.join(', ') },
         { label: 'Note', value: 'Paid once. Never retried.' }
