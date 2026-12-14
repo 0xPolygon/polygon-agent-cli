@@ -783,9 +783,9 @@ describe('saved cards API', () => {
               last4: '1111',
               exp_month: 12,
               exp_year: 2090,
-              cardholder: { name: 'Test Shopper' },
-              meta: { owner_wallet: WALLET }
-            }
+              cardholder: { name: 'Test Shopper' }
+            },
+            meta: { owner_wallet: WALLET }
           }
         });
       });

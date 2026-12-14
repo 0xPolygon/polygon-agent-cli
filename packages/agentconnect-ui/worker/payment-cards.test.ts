@@ -15,8 +15,13 @@ const DEMO_ALIAS = 'tok_demo_pan';
 const OTHER = '0x00000000000000000000000000000000000000bb';
 const mine = { meta: { owner_wallet: WALLET } };
 
-const vgsCard = (id: string, over: Partial<VgsCard['attributes']> = {}): VgsCard => ({
+// `meta` in `over` goes where VGS puts it: beside the attributes.
+const vgsCard = (
+  id: string,
+  { meta, ...over }: Partial<VgsCard['attributes']> & Pick<VgsCard, 'meta'> = {}
+): VgsCard => ({
   id,
+  ...(meta ? { meta } : {}),
   attributes: {
     pan_alias: `tok_pan_${id}`,
     bin: '411111',
