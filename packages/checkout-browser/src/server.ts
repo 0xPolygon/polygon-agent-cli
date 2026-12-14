@@ -68,7 +68,7 @@ export function controlServer(browser: CheckoutBrowser, token: string): http.Ser
     return got.length === expected.length && timingSafeEqual(got, expected);
   };
 
-  // Closes an idle browser, as Kernel did after its timeout. Only the
+  // Closes an idle browser after its timeout. Only the
   // worker's own calls count as activity: a health check doesn't.
   let idle: NodeJS.Timeout | undefined;
   let idleMs = 15 * 60_000;
