@@ -89,6 +89,14 @@ describe('the order total the page shows', () => {
       ok: false,
       reason: 'ambiguous'
     });
+    // A total in another currency as well, e.g. agent-typed text the page echoes:
+    // whichever currency is asked for, the page's total can't be told.
+    for (const currency of ['USD', 'EUR']) {
+      expect(total('Total $36.50\nShip to: Total EUR 5.00', currency)).toMatchObject({
+        ok: false,
+        reason: 'ambiguous'
+      });
+    }
   });
 
   it('handles currencies with three decimals', () => {

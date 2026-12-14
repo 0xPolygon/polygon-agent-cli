@@ -525,8 +525,13 @@ export class BrowserCheckouts {
     return c;
   }
 
-  private async closeBrowser(c: BrowserCheckout) {
-    await this.browsers.close(c.browserId).catch((err) => {
+  private async closeBrowser(c: BrowserCheckout, opts: { payment?: boolean } = {}) {
+    await this.browsers.close(c.browserId, opts).catch((err) => {
+      if (err instanceof BrowserHostError && err.status === 409) {
+        throw new BrowserCheckoutError(
+          'A payment is in progress. Call browser_checkout_status; never retry it.'
+        );
+      }
       logError('Closing a checkout browser failed', { err });
     });
   }
@@ -683,7 +688,8 @@ export class BrowserCheckouts {
       const unconfirmed = seen.error?.code === 'payment_unconfirmed';
       const refused = seen.error?.code === 'payment_failed';
       const began = unconfirmed || (!refused && c.status === 'paying');
-      await this.closeBrowser(c);
+      // The payment is over by its own record, so its claim no longer guards the browser.
+      await this.closeBrowser(c, { payment: true });
       await this.set(c.id, {
         status: began ? 'unconfirmed' : 'failed',
         reason: unconfirmed ? 'no_confirmation' : refused ? 'payment_failed' : 'approval_failed',
@@ -888,7 +894,7 @@ export class BrowserCheckouts {
     });
 
     // The page, the store and the card must still be what the owner approved:
-    // the same address, and the same total in the same currency.
+    // the same address, the same total in the same currency, and the same order above it.
     const page = await this.probe(c, { url: req.url });
     if ('error' in page) {
       return unsent('page_changed', 'The payment page is no longer open at the approved address.');
@@ -902,7 +908,8 @@ export class BrowserCheckouts {
       config.card.last4 !== req.card.last4 ||
       !showsCardFields(page, store.paymentHosts) ||
       !shown.ok ||
-      shown.minor !== req.totalMinor
+      shown.minor !== req.totalMinor ||
+      shown.summary !== req.summary
     ) {
       return unsent('page_changed', 'The payment page changed after it was approved.');
     }
@@ -1030,7 +1037,7 @@ export class BrowserCheckouts {
     await this.browsers.clearRoute(browserId).catch((err) => {
       logError('Clearing the payment route failed', { err });
     });
-    await this.browsers.close(browserId).catch((err) => {
+    await this.browsers.close(browserId, { payment: true }).catch((err) => {
       logError('Closing a checkout browser failed', { err });
     });
   }

@@ -545,6 +545,16 @@ describe('the page is held still while the owner decides', () => {
     });
     expect(t.v.s.created).toEqual([]);
   });
+
+  it('refuses the payment if the order above the total changed after approval', async () => {
+    const t = setup();
+    const { request } = await t.awaiting();
+    t.s.pages = [{ ...PAY_PAGE, text: 'Gift card x1\nTotal $36.50\nCard number Pay' }];
+    await expect(t.checkouts.payApproved(request, 'a1')).rejects.toMatchObject({
+      code: 'payment_failed'
+    });
+    expect(t.v.s.created).toEqual([]);
+  });
 });
 
 describe('paying once approved', () => {

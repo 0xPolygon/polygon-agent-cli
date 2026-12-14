@@ -245,7 +245,7 @@ export class CheckoutBrowserHost {
    *                          409 while the page is held or claimed, unless it is the payment's own
    *   PUT    /payment-route  {proxyUrl, caBundle, hosts, noRestart?}  claimed payments only, once
    *   DELETE /payment-route
-   *   POST   /close
+   *   POST   /close          {payment?}              409 while a payment is claimed, unless it is the payment's own
    */
   async fetch(request: Request): Promise<Response> {
     const route = `${request.method} ${new URL(request.url).pathname}`;
@@ -256,9 +256,16 @@ export class CheckoutBrowserHost {
         const opened = OpenBody.safeParse(data).data;
         return this.open(opened?.caBundles ?? [], opened?.paymentHosts ?? []);
       }
-      case 'POST /close':
+      case 'POST /close': {
+        // Only the payment's own cleanup closes a claimed browser: a cancel
+        // decided from a stale checkout list would cut the payment off mid-way.
+        const own = z.looseObject({ payment: z.boolean().optional() }).safeParse(data).data;
+        if (own?.payment !== true && (await this.storage.get(PAYMENT)) !== undefined) {
+          return json(409, { error: 'A payment is in progress' });
+        }
         await this.close();
         return json(204);
+      }
       case 'POST /hold':
         return this.hold();
       case 'PUT /hold': {
@@ -418,7 +425,8 @@ export class ContainerBrowsers {
     await this.call(id, 'DELETE', '/payment-route');
   }
 
-  async close(id: string): Promise<void> {
-    await this.call(id, 'POST', '/close');
+  /** Closes the browser. Refused (409) while a payment is claimed, unless `payment` says it is that payment's cleanup. */
+  async close(id: string, opts: { payment?: boolean } = {}): Promise<void> {
+    await this.call(id, 'POST', '/close', opts.payment ? { payment: true } : undefined);
   }
 }
