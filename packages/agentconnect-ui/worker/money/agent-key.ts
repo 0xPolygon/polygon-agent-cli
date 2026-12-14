@@ -26,6 +26,7 @@ import {
 
 import type { BrowserEnv } from '../browser-checkout.ts';
 import type { BrowserPay } from '../browser-pay.ts';
+import type { PaymentCards } from '../payment-cards.ts';
 import type { EarnDeps } from './earn.ts';
 import type { EngineDeps, TransferRecord } from './engine.ts';
 import type { PlanJson } from './plan.ts';
@@ -36,6 +37,7 @@ import { browserCheckouts } from '../browser-checkout.ts';
 import { formatMoney } from '../browser-pay.ts';
 import { logError } from '../log.ts';
 import { publishableKey } from '../oms-config.ts';
+import { CardError, paymentCards } from '../payment-cards.ts';
 import { AgentKeyRequest } from '../schemas.ts';
 import { deriveKey, openSealed, seal } from '../store.ts';
 import {
@@ -204,7 +206,10 @@ export type KeyRequest =
   | { op: 'propose_bundle'; wallet: string; appName: string; steps: SpendRequest[] }
   // `waitMs`: answer once the action is decided and has run, or after that long.
   | { op: 'action'; wallet: string; id: string; waitMs?: number }
-  | { op: 'decide'; wallet: string; id: string; approve: boolean }
+  // `cvcEntered`: the owner set a security code on the card for this approval.
+  | { op: 'decide'; wallet: string; id: string; approve: boolean; cvcEntered?: boolean }
+  // A token for the approval page's security code field (only for a pending card payment that asks for one).
+  | { op: 'cvc_token'; wallet: string; id: string }
   // Where the owner's browser was seen last (approving on this site): newer
   // than the location saved when they connected.
   | { op: 'owner_seen'; wallet: string; region: OwnerRegion };
@@ -295,6 +300,8 @@ export class AgentKey {
   browserPayer?: (
     wallet: string
   ) => { payApproved(req: BrowserPay, actionId: string): Promise<unknown> } | null;
+  // The owner's saved cards (tests); the real ones otherwise.
+  cardsFor?: (wallet: string) => Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc'> | null;
 
   constructor(
     state: { storage: KeyStorage & { setAlarm?: (at: number) => Promise<void> } },
@@ -549,7 +556,32 @@ export class AgentKey {
       case 'owner_seen':
         if (req.region.country) await this.storage.put('ownerRegion', req.region);
         return null;
+      case 'cvc_token': {
+        const cvc = await this.pendingCvc(req.id);
+        if (!cvc) {
+          throw new MoneyError({
+            code: 'invalid_input',
+            message: "This request doesn't need a security code."
+          });
+        }
+        return this.withCards(record.wallet, (cards) => cards.cvcToken(cvc.cardId));
+      }
       case 'decide': {
+        // The code is read back from VGS before anything is written, so a failure leaves it pending.
+        const cvc = req.approve ? await this.pendingCvc(req.id) : null;
+        let patch: ((r: SpendRequest) => SpendRequest) | undefined;
+        if (cvc) {
+          if (!req.cvcEntered) {
+            throw new MoneyError({
+              code: 'invalid_input',
+              message: 'Enter the security code to approve this.'
+            });
+          }
+          const fresh = await this.withCards(record.wallet, (cards) =>
+            cards.freshCvc({ cardId: cvc.cardId, baseline: cvc.baseline, since: cvc.since })
+          );
+          patch = (r) => (r.op === 'browser_pay' ? { ...r, cvc: fresh } : r);
+        }
         // Approving queues it and answers at once; it runs in the background,
         // as if the agent had asked, within the allowance like any spend.
         const action = await decideAction<SpendRequest>({
@@ -558,7 +590,8 @@ export class AgentKey {
           approve: req.approve,
           run: async () => undefined,
           now: this.now,
-          defer: true
+          defer: true,
+          patch
         });
         if (action.queued) await this.schedule();
         return viewAction(action);
@@ -566,17 +599,62 @@ export class AgentKey {
     }
   }
 
+  // The card and start time of a still-pending card payment that needs a security code, else null.
+  private async pendingCvc(
+    id: string
+  ): Promise<{ cardId: string; baseline: string | null; since: string } | null> {
+    const action = await loadAction<SpendRequest>(this.storage, id, this.now());
+    return action.status === 'pending' && action.cvc?.required
+      ? {
+          cardId: action.cvc.cardId,
+          baseline: action.cvc.baseline ?? null,
+          since: action.createdAt
+        }
+      : null;
+  }
+
+  private async withCards<T>(
+    wallet: string,
+    use: (cards: Pick<PaymentCards, 'cvcToken' | 'cvcBaseline' | 'freshCvc'>) => Promise<T>
+  ): Promise<T> {
+    const cards = (this.cardsFor ?? ((w) => paymentCards(this.env, w)))(wallet);
+    if (!cards) throw new MoneyError({ code: 'not_set_up', message: "Cards aren't set up here." });
+    try {
+      return await use(cards);
+    } catch (error) {
+      if (!(error instanceof CardError)) throw error;
+      throw new MoneyError({
+        code:
+          error.status === 503
+            ? 'not_set_up'
+            : error.status === 502
+              ? 'upstream_unavailable'
+              : 'invalid_input',
+        message: error.message
+      });
+    }
+  }
+
   // Checks what can be checked now (so the owner isn't asked to approve
   // something that would fail), then saves it for the owner.
   private async propose(record: KeyRecord, appName: string, request: SpendRequest) {
     const { title, details } = await this.describeSpend(record, request);
+    // The code is set only by the worker, once the owner has typed one.
+    const asked = request.op === 'browser_pay' ? { ...request, cvc: undefined } : request;
+    const cvcCard =
+      request.op === 'browser_pay' && request.cvcRequired ? request.card.id : undefined;
+    // When the card last changed at VGS: only a code set after this counts for this approval.
+    const baseline = cvcCard
+      ? await this.withCards(record.wallet, (cards) => cards.cvcBaseline(cvcCard))
+      : null;
     const action = await proposeAction({
       storage: this.storage,
-      request,
+      request: asked,
       title,
       details,
       appName,
       now: this.now(),
+      ...(cvcCard ? { cvc: { cardId: cvcCard, required: true, baseline } } : {}),
       ...(request.op === 'browser_pay' ? { ttlMs: BROWSER_PAY_TTL_MS } : {})
     });
     return viewAction(action);
@@ -675,6 +753,9 @@ export class AgentKey {
         { label: 'The agent says it is for', value: request.description },
         { label: 'Total', value: formatMoney(request.totalMinor, request.currency) },
         { label: 'Card', value: `${request.card.brand} ••••${request.card.last4}` },
+        ...(request.cvcRequired && request.card.id
+          ? [{ label: 'Security code', value: 'Entered by you below, used for this payment only' }]
+          : []),
         { label: 'Card details go only to', value: request.paymentHosts.join(', ') },
         { label: 'Note', value: 'Paid once. Never retried.' }
       ];

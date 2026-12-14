@@ -22,6 +22,8 @@ export type PaymentCardsEnv = Pick<
   | 'VGS_CLIENT_SECRET'
   | 'VGS_COLLECT_CLIENT_ID'
   | 'VGS_COLLECT_CLIENT_SECRET'
+  | 'VGS_CVC_CLIENT_ID'
+  | 'VGS_CVC_CLIENT_SECRET'
   | 'VGS_DEMO_CARD'
 >;
 
@@ -41,6 +43,8 @@ export interface StoredCard {
   // Whether this wallet owns the card at VGS (its owner tag is this wallet). Only then may Remove delete it there.
   // Records without the field count as not owned.
   owned?: boolean;
+  // VGS update times (updated_at) that have paid an approval, kept an hour: one code entry pays once.
+  claimedCvcUpdates?: string[];
   createdAt: string;
 }
 
@@ -178,7 +182,14 @@ export class PaymentCards {
   constructor(
     private readonly kv: SealedKv,
     private readonly wallet: string,
-    private readonly deps: { vgs: Vgs; collect: Vgs; demoPanAlias?: string; now?: () => number }
+    private readonly deps: {
+      vgs: Vgs;
+      collect: Vgs;
+      // Null where CVC-at-approval is off.
+      cvc?: Vgs | null;
+      demoPanAlias?: string;
+      now?: () => number;
+    }
   ) {
     this.name = registryKey(wallet);
     this.now = deps.now ?? Date.now;
@@ -293,6 +304,79 @@ export class PaymentCards {
   async collectToken(): Promise<{ accessToken: string; expiresIn: number }> {
     return viaVgs(() => this.deps.collect.mintToken());
   }
+
+  /** A short-lived token that can only update cards, for the approval page's security code field. */
+  async cvcToken(cardId: string): Promise<{ accessToken: string; expiresIn: number }> {
+    const { cvc } = this.deps;
+    if (!cvc) throw new CardError(503, 'cards_unavailable', 'Security codes are not set up here.');
+    if (!(await this.get(cardId))) throw new CardError(404, 'card_not_found', 'No such card.');
+    return viaVgs(() => cvc.mintToken());
+  }
+
+  /** When the card last changed at VGS as an approval is asked (null if VGS doesn't say): the owner's code must be newer. */
+  async cvcBaseline(cardId: string): Promise<string | null> {
+    if (!(await this.get(cardId))) throw new CardError(404, 'card_not_found', 'No such card.');
+    const card = await viaVgs(() => this.deps.vgs.getCard(cardId));
+    if (!card) throw new CardError(404, 'card_not_found', 'No such card.');
+    return card.attributes.updated_at ?? null;
+  }
+
+  /**
+   * Claims, for one approval, the code the owner just set on the card, read
+   * from VGS and never from the browser. VGS derives a CVC alias from the code
+   * alone (typing the same code gives the same alias), so the alias can't show
+   * a code was entered; VGS's update time can. It must be newer than at asking
+   * (`baseline`, VGS's clock; `since` when VGS gave none) and not have paid
+   * another approval. An expiry-only update also moves it, but only the holder
+   * of a code-field token can make one. Stamped with VGS's update time.
+   */
+  async freshCvc(params: {
+    cardId: string;
+    baseline: string | null;
+    since: string;
+  }): Promise<{ alias: string; at: string }> {
+    const { cardId, baseline, since } = params;
+    const stored = await this.get(cardId);
+    if (!stored) throw new CardError(404, 'card_not_found', 'No such card.');
+    const card = await viaVgs(() => this.deps.vgs.getCard(cardId));
+    const alias = card?.attributes.cvc_alias;
+    const at = card?.attributes.updated_at ?? '';
+    const updated = Date.parse(at);
+    const asked = Date.parse(baseline ?? since);
+    if (
+      !alias ||
+      !(updated > asked) ||
+      stored.claimedCvcUpdates?.some((u) => Date.parse(u) === updated)
+    ) {
+      throw new CardError(
+        409,
+        'cvc_not_saved',
+        "We couldn't confirm the security code. Try again."
+      );
+    }
+    await this.claimCvc({ cardId, at });
+    return { alias, at: new Date(updated).toISOString() };
+  }
+
+  // Card records live in KV, which another region can read stale for a few seconds: two
+  // connections approving at the same instant could both claim one update (owner-only).
+  private async claimCvc(params: { cardId: string; at: string }) {
+    const { cardId, at } = params;
+    const reg = await this.read();
+    const hourAgo = this.now() - 60 * 60_000;
+    const cards = reg.cards.map((c) =>
+      c.id === cardId
+        ? {
+            ...c,
+            claimedCvcUpdates: [
+              ...(c.claimedCvcUpdates ?? []).filter((u) => Date.parse(u) > hourAgo),
+              at
+            ]
+          }
+        : c
+    );
+    await this.kv.put(this.name, { ...reg, cards });
+  }
 }
 
 // Everything saving cards needs, narrowed once; null where any of it is unset.
@@ -304,11 +388,26 @@ function setUp(env: PaymentCardsEnv) {
     VGS_CLIENT_ID,
     VGS_CLIENT_SECRET,
     VGS_COLLECT_CLIENT_ID,
-    VGS_COLLECT_CLIENT_SECRET
+    VGS_COLLECT_CLIENT_SECRET,
+    VGS_CVC_CLIENT_ID,
+    VGS_CVC_CLIENT_SECRET
   } = env;
   if (VGS_COLLECT_CLIENT_ID && VGS_COLLECT_CLIENT_ID === VGS_CLIENT_ID) {
     logError('Saving cards is off: the add-card account must differ from the backend VGS account');
     return null;
+  }
+  // A security-code account with wider rights than cards:update would hand the browser more than it needs.
+  const cvc =
+    VGS_CVC_CLIENT_ID &&
+    VGS_CVC_CLIENT_SECRET &&
+    VGS_CVC_CLIENT_ID !== VGS_CLIENT_ID &&
+    VGS_CVC_CLIENT_ID !== VGS_COLLECT_CLIENT_ID
+      ? { clientId: VGS_CVC_CLIENT_ID, clientSecret: VGS_CVC_CLIENT_SECRET }
+      : null;
+  if (VGS_CVC_CLIENT_ID && !cvc) {
+    logError(
+      'Security codes at approval are off: the account must be its own, with its secret set'
+    );
   }
   if (
     !OAUTH_KV ||
@@ -328,7 +427,8 @@ function setUp(env: PaymentCardsEnv) {
     VGS_CLIENT_ID,
     VGS_CLIENT_SECRET,
     VGS_COLLECT_CLIENT_ID,
-    VGS_COLLECT_CLIENT_SECRET
+    VGS_COLLECT_CLIENT_SECRET,
+    cvc
   };
 }
 
@@ -350,6 +450,7 @@ export function paymentCards(env: PaymentCardsEnv, wallet: string): PaymentCards
       clientId: c.VGS_COLLECT_CLIENT_ID,
       clientSecret: c.VGS_COLLECT_CLIENT_SECRET
     }),
+    cvc: c.cvc ? new Vgs({ vaultId: c.VGS_VAULT_ID, ...c.cvc }) : null,
     demoPanAlias: demoCard(env.VGS_DEMO_CARD)?.panAlias
   });
 }

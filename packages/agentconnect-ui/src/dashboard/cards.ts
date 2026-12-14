@@ -135,3 +135,20 @@ export function fieldsFailure(fields: unknown): SaveFailure {
     detail: { fields: Object.fromEntries(invalid) }
   };
 }
+
+const UpdateReply = z.looseObject({ status: z.number() });
+
+export const CVC_SAVE_FAILED =
+  "We couldn't save the security code. Nothing was charged. Try again.";
+
+/** Null when Collect's updateCard reply says the code was saved; else words for the owner (no card data). */
+export function cvcSaveFailure(reply: unknown): string | null {
+  const parsed = UpdateReply.safeParse(reply);
+  return parsed.success && parsed.data.status === 200 ? null : CVC_SAVE_FAILED;
+}
+
+/** The approval page's code field must hold a complete code before Approve opens. */
+export function canApproveWithCvc(states: FieldStates): boolean {
+  const cvc = states.cvc;
+  return !!cvc && cvc.isValid === true && cvc.isEmpty !== true;
+}

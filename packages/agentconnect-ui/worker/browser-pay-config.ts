@@ -99,11 +99,13 @@ export function payConfig(env: { VGS_DEMO_CARD?: string; VGS_DEMO_STORES?: strin
   return stores ? ({ card: demoCard(env.VGS_DEMO_CARD), stores } satisfies PayConfig) : null;
 }
 
+/** Whether a CVC alias vaulted at `at` (ISO time) is still good for a session created at `now`. */
+export const aliasFresh = (at: string, now: number): boolean =>
+  now - Date.parse(at) < CVC_MAX_AGE_MS;
+
 /** Whether the card's CVC alias is still good for a session created at `now`. */
 export function cvcFresh(card: DemoCard, now: number): boolean {
   return (
-    card.cvcAlias !== undefined &&
-    card.cvcAliasAt !== undefined &&
-    now - Date.parse(card.cvcAliasAt) < CVC_MAX_AGE_MS
+    card.cvcAlias !== undefined && card.cvcAliasAt !== undefined && aliasFresh(card.cvcAliasAt, now)
   );
 }

@@ -3,8 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   addCardBody,
   brandLabel,
+  canApproveWithCvc,
   canSaveCard,
   createdCardId,
+  CVC_SAVE_FAILED,
+  cvcSaveFailure,
   expiry,
   fieldsFailure,
   masked,
@@ -119,5 +122,26 @@ describe('cards deep link', () => {
     expect(wantsCardsView('?view=fund')).toBe(false);
     expect(postSignInPath('cards')).toBe('/?view=cards');
     expect(postSignInPath(null)).toBe('/');
+  });
+});
+
+describe('the security code on the approval page', () => {
+  it('counts a code saved only when the vault answers 200, with words that carry no card data', () => {
+    expect(cvcSaveFailure({ status: 200, data: {} })).toBeNull();
+    for (const reply of [
+      { status: 404, data: { errors: [{ detail: '4111111111111111' }] } },
+      { status: 401 },
+      undefined,
+      'ok'
+    ]) {
+      expect(cvcSaveFailure(reply)).toBe(CVC_SAVE_FAILED);
+    }
+  });
+
+  it('opens Approve only for a complete code', () => {
+    expect(canApproveWithCvc({})).toBe(false);
+    expect(canApproveWithCvc({ cvc: { isValid: false, isEmpty: false } })).toBe(false);
+    expect(canApproveWithCvc({ cvc: { isValid: true, isEmpty: true } })).toBe(false);
+    expect(canApproveWithCvc({ cvc: { isValid: true, isEmpty: false } })).toBe(true);
   });
 });

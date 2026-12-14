@@ -33,6 +33,9 @@ export interface PendingAction<R = unknown> {
   // What the owner action needs on its chain first: bridged there from the
   // wallet's other chains, within the allowance, once approved.
   fund?: { chainId: number; symbol: string; amount: string };
+  // A card payment whose store needs a security code: the owner types it on the approval page.
+  // baseline: when the card last changed at VGS as this was asked; the owner's code must be newer.
+  cvc?: { cardId: string; required: boolean; baseline: string | null };
   status: ActionStatus;
   // Approved and waiting to run in the background (the owner isn't kept waiting).
   queued?: boolean;
@@ -53,6 +56,7 @@ export async function proposeAction<R>(params: {
   appName: string;
   owner?: PendingAction['owner'];
   fund?: PendingAction['fund'];
+  cvc?: PendingAction['cvc'];
   now: Date;
   ttlMs?: number;
 }): Promise<PendingAction<R>> {
@@ -67,6 +71,7 @@ export async function proposeAction<R>(params: {
     appName: params.appName,
     ...(params.owner ? { owner: params.owner } : {}),
     ...(params.fund ? { fund: params.fund } : {}),
+    ...(params.cvc ? { cvc: params.cvc } : {}),
     status: 'pending',
     createdAt: params.now.toISOString(),
     expiresAt: new Date(params.now.getTime() + (params.ttlMs ?? ACTION_TTL_MS)).toISOString()
@@ -124,6 +129,8 @@ export async function decideAction<R>(params: {
   run: (request: R, id: string) => Promise<unknown>;
   now: () => Date;
   defer?: boolean;
+  // Applied to the request only when approving, in the same write that queues it.
+  patch?: (request: R) => R;
 }): Promise<PendingAction<R>> {
   const action = await loadAction<R>(params.storage, params.id, params.now());
   if (action.status !== 'pending') {
@@ -147,12 +154,13 @@ export async function decideAction<R>(params: {
     await params.storage.put(key(action.id), declined);
     return declined;
   }
+  const request = params.patch ? params.patch(action.request) : action.request;
   if (params.defer) {
-    const queued = { ...action, status: 'running' as const, decidedAt, queued: true };
+    const queued = { ...action, request, status: 'running' as const, decidedAt, queued: true };
     await params.storage.put(key(action.id), queued);
     return queued;
   }
-  return runAction(params.storage, { ...action, decidedAt }, params.run);
+  return runAction(params.storage, { ...action, request, decidedAt }, params.run);
 }
 
 /** Runs the approved actions waiting in the queue, one after another. */
@@ -248,6 +256,8 @@ export function viewAction(action: PendingAction) {
     appName: action.appName,
     // Approving it means signing in on the page: it runs from the owner's wallet.
     ownerSignIn: !!action.owner,
+    // Only which card: the page mounts a code field for it. Never the code or its alias.
+    ...(action.cvc && action.status === 'pending' ? { cvc: { cardId: action.cvc.cardId } } : {}),
     expiresAt: action.expiresAt,
     ...(action.result !== undefined ? { result: action.result } : {}),
     ...(action.error ? { error: action.error } : {})

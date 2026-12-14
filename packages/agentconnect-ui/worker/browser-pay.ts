@@ -32,6 +32,11 @@ export interface BrowserPay {
   paymentHosts: string[];
   // id is the owner's saved card; absent for the fallback demo card.
   card: { id?: string; brand: string; last4: string };
+  // Whether the store needs a security code, as the page was checked: the owner types one on the approval page.
+  cvcRequired?: boolean;
+  // The code the owner typed for this approval. Set only by the worker when it is approved, kept
+  // in this approval's record alone and never shown to the agent or the page.
+  cvc?: { alias: string; at: string };
 }
 
 // Which tab a script works on. Before the payment: the last one, as the agent

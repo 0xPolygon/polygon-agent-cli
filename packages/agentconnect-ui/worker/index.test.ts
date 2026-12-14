@@ -697,6 +697,57 @@ describe('malformed request bodies', () => {
       );
       await refused(res, 'approve must be a boolean');
     });
+
+    const asOwner = async () =>
+      `${SESSION_COOKIE}=${await issueSession({ wallet: WALLET, email: null }, SECRET)}`;
+
+    it('code token: needs the signed-in owner and POST', async () => {
+      const path = `/api/actions/${KEY}/${ACTION}/cvc-token`;
+      const anon = await handleActionsApi(post(path, '{}'), withKeys(), path);
+      expect(anon.status).toBe(401);
+      const get = await handleActionsApi(
+        new Request(`https://agentconnect.test${path}`, { headers: { Cookie: await asOwner() } }),
+        withKeys(),
+        path
+      );
+      expect(get.status).toBe(405);
+    });
+
+    it("code token: another wallet's connection reads as not found", async () => {
+      const path = `/api/actions/${KEY}/${ACTION}/cvc-token`;
+      const other = {
+        idFromName: (n: string) => n,
+        get: () => ({
+          fetch: async () =>
+            Response.json({ ok: false, error: { error: 'x', code: 'not_connected' } })
+        })
+      } as unknown as DurableObjectNamespace;
+      const res = await handleActionsApi(
+        post(path, '{}', await asOwner()),
+        env({ OAUTH_KV: fakeKv().kv, AGENT_KEYS: other }),
+        path
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it('reading a request that needs a code adds the vault its field saves to', async () => {
+      const path = `/api/actions/${KEY}/${ACTION}`;
+      const asks = {
+        idFromName: (n: string) => n,
+        get: () => ({
+          fetch: async () =>
+            Response.json({ ok: true, value: { status: 'pending', cvc: { cardId: 'card_1' } } })
+        })
+      } as unknown as DurableObjectNamespace;
+      const res = await handleActionsApi(
+        new Request(`https://agentconnect.test${path}`, { headers: { Cookie: await asOwner() } }),
+        env({ OAUTH_KV: fakeKv().kv, AGENT_KEYS: asks, VGS_VAULT_ID: 'tnt1' }),
+        path
+      );
+      expect(await res.json()).toMatchObject({
+        cvc: { cardId: 'card_1', collect: { vaultId: 'tnt1', environment: 'sandbox' } }
+      });
+    });
   });
 });
 
