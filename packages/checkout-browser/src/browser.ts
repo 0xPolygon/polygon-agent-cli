@@ -1,6 +1,6 @@
 // One headless Chromium per container, always behind the route proxy. The
-// worker drives it with its fixed Playwright scripts (the same ones it ran on
-// Kernel), and points the proxy at a VGS reveal session when it's time to pay.
+// worker drives it with its fixed Playwright scripts, and points the proxy at a
+// VGS reveal session when it's time to pay.
 //
 // Chromium trusts a CA only through its NSS database, read at launch. The
 // tenant's proxy CA goes in before the browser starts; if a session brings a
