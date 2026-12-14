@@ -293,6 +293,15 @@ export function findOrderTotal(
       found: [...new Set(all.map((p) => formatMoney(p.minor, p.currency)))]
     };
   }
+  // A total in another currency as well may be one the agent typed into a field
+  // the page echoes (a name, an address), so which one is charged can't be told.
+  if (matching.length !== all.length) {
+    return {
+      ok: false,
+      reason: 'ambiguous',
+      found: [...new Set(all.map((p) => formatMoney(p.minor, p.currency)))]
+    };
+  }
   const distinct = [...new Set(matching.map((p) => p.minor))];
   const first = distinct[0];
   if (first === undefined || distinct.length > 1) {

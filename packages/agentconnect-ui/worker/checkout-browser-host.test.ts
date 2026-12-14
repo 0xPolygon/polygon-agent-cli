@@ -204,6 +204,19 @@ describe('CheckoutBrowserHost', () => {
       expect((await call(host, 'POST', '/payment/claim', {})).status).toBe(400);
     });
 
+    it("can't be closed while a payment is claimed, except by that payment's cleanup", async () => {
+      const { host } = await opened();
+      await held(host);
+      expect((await call(host, 'POST', '/close')).status).toBe(204);
+      const claimed = await opened();
+      await held(claimed.host);
+      await call(claimed.host, 'POST', '/payment/claim', { actionId: 'a1' });
+      expect((await call(claimed.host, 'POST', '/close')).status).toBe(409);
+      expect((await call(claimed.host, 'POST', '/hold')).status).toBe(409);
+      expect((await call(claimed.host, 'POST', '/close', { payment: true })).status).toBe(204);
+      expect((await call(claimed.host, 'POST', '/hold')).status).toBe(410);
+    });
+
     it('cannot be held or claimed on a closed browser', async () => {
       const { host } = await opened();
       await call(host, 'POST', '/close');
@@ -346,7 +359,8 @@ describe('ContainerBrowsers', () => {
     expect(await browsers.claim(id, 'a2')).toBe(false);
     expect(await browsers.claim(id, 'a1')).toBe(true);
     expect(await browsers.claim(id, 'a1')).toBe(false);
-    await browsers.close(id);
+    await expect(browsers.close(id)).rejects.toMatchObject({ status: 409 });
+    await browsers.close(id, { payment: true });
     await expect(browsers.claim(id, 'a3')).rejects.toBeInstanceOf(BrowserClosedError);
   });
 

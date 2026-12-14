@@ -1,6 +1,6 @@
 // What paying in our checkout browser is allowed to use, set per deployment
-// (staging only for now): the one vaulted card and the stores it may be used
-// at. Both are plain JSON secrets, parsed once here; neither is ever read from
+// (staging only for now): the fallback demo card and the stores cards may be
+// used at. Both are plain JSON secrets, parsed once here; neither is ever read from
 // a page or taken from the agent.
 
 import { z } from 'zod/v4';
