@@ -157,7 +157,8 @@ them for this repo. A standard not listed here applies as written.
   service, only a CLI and two Workers.
 - **Container, cluster, health-endpoint and cloud secret-manager rules** → not applicable. Secrets
   are GitHub environment secrets uploaded with the Worker deploy. *Why:* nothing here runs in a
-  container or cluster.
+  cluster; the one container, the checkout browser, is a Cloudflare Container the Worker starts and
+  stops for each checkout.
 - **No `tsx`** → `tsx` is used only by dev-time scripts (the CLI's `dev` script and the root
   runner script); it never reaches the shipped bundle. *Why:* the CLI's sources include JSX, which
   Node's native type stripping does not handle.
