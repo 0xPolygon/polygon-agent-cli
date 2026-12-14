@@ -15,7 +15,7 @@ import type { Env } from './index.ts';
 import type { PaymentCards } from './payment-cards.ts';
 import type { RevealSession, Vgs } from './vgs.ts';
 
-import { cvcFresh, payConfig } from './browser-pay-config.ts';
+import { aliasFresh, cvcFresh, payConfig } from './browser-pay-config.ts';
 import {
   caFingerprints,
   findOrderTotal,
@@ -624,7 +624,8 @@ export class BrowserCheckouts {
           `The page's total is ${formatMoney(shown.minor, currency)}, not ${formatMoney(total, currency)}. Pass the exact total it shows, with shipping and tax.`
         );
       }
-      if (store.cvcRequired && !cvcFresh(card, this.now())) {
+      // A saved card gets a fresh code from the owner at approval; the fallback card has no id to update.
+      if (store.cvcRequired && !saved && !cvcFresh(card, this.now())) {
         throw new BrowserCheckoutError(
           "The card's security code has expired (VGS keeps it for an hour). The operator must refresh it before paying here."
         );
@@ -641,7 +642,8 @@ export class BrowserCheckouts {
         summary: shown.summary,
         storeName: store.name,
         paymentHosts: store.paymentHosts,
-        card: { ...(saved ? { id: saved.id } : {}), ...cardShown }
+        card: { ...(saved ? { id: saved.id } : {}), ...cardShown },
+        cvcRequired: store.cvcRequired
       });
       proposed = action.actionId;
       // Only this approval may claim the held page.
@@ -940,12 +942,19 @@ export class BrowserCheckouts {
       !showsCardFields(page, store.paymentHosts) ||
       !shown.ok ||
       shown.minor !== req.totalMinor ||
-      shown.summary !== req.summary
+      shown.summary !== req.summary ||
+      (req.cvcRequired ?? false) !== store.cvcRequired
     ) {
       return unsent('page_changed', 'The payment page changed after it was approved.');
     }
     const before = { url: page.url, text: page.text };
-    const cvc = cvcFresh(card, this.now()) ? card.cvcAlias : undefined;
+    // The code typed for this approval first; the one saved with the card only while it still lasts.
+    const cvc =
+      req.cvc && aliasFresh(req.cvc.at, this.now())
+        ? req.cvc.alias
+        : cvcFresh(card, this.now())
+          ? card.cvcAlias
+          : undefined;
     if (store.cvcRequired && !cvc) {
       return unsent('card_cvc_expired', "The card's security code has expired.");
     }

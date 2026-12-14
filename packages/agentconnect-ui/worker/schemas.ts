@@ -60,9 +60,14 @@ export const SetDefaultBody = z.strictObject(
   'Request body must be exactly {"default": true}'
 );
 
+// An action view that asks for a security code (money/actions.ts viewAction).
+export const CvcActionView = z.looseObject({ cvc: z.looseObject({ cardId: z.string() }) });
+
 export const ActionDecideBody = jsonObject({
   approve: z.boolean('approve must be a boolean').optional(),
-  c: z.string('c must be a string').optional()
+  c: z.string('c must be a string').optional(),
+  // The owner set a fresh security code on the card for this approval (checked again at VGS).
+  cvcEntered: z.boolean('cvcEntered must be a boolean').optional()
 });
 
 // JSON-RPC: the envelope is checked here and each method's params where it is read.
@@ -223,7 +228,8 @@ const browserPay = z.looseObject({
   summary: z.string(),
   storeName: z.string(),
   paymentHosts: z.array(z.string()),
-  card: z.looseObject({ id: z.string().optional(), brand: z.string(), last4: z.string() })
+  card: z.looseObject({ id: z.string().optional(), brand: z.string(), last4: z.string() }),
+  cvcRequired: z.boolean().optional()
 });
 
 const spendRequest = z.discriminatedUnion('op', [
@@ -317,7 +323,13 @@ export const AgentKeyRequest = z.discriminatedUnion('op', [
     steps: z.array(spendRequest)
   }),
   forWallet({ op: z.literal('action'), id: z.string(), waitMs: z.number().optional() }),
-  forWallet({ op: z.literal('decide'), id: z.string(), approve: z.boolean() }),
+  forWallet({
+    op: z.literal('decide'),
+    id: z.string(),
+    approve: z.boolean(),
+    cvcEntered: z.boolean().optional()
+  }),
+  forWallet({ op: z.literal('cvc_token'), id: z.string() }),
   forWallet({ op: z.literal('owner_seen'), region: ownerRegion }),
   // The wallet's own object: sealed values by name.
   z.looseObject({ op: z.literal('wstore_get'), name: z.string() }),

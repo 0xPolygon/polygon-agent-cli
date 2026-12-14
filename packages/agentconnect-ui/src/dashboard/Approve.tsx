@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import { z } from 'zod/v4';
 
+import type { CvcForm } from './approve/ApproveCvc.js';
+
 import { LoginHeading } from '../login/LoginHeading.js';
 import { LoginShell } from '../login/LoginShell.js';
 import { Ack, errorMessage, parseBody, post } from './api.js';
 import { ApproveActions } from './approve/ApproveActions.js';
 import { ApproveCodeForm } from './approve/ApproveCodeForm.js';
+import { ApproveCvc } from './approve/ApproveCvc.js';
 import { ApproveEmailForm } from './approve/ApproveEmailForm.js';
 import { ApproveLoading } from './approve/ApproveLoading.js';
 import { ApproveRequest } from './approve/ApproveRequest.js';
@@ -114,6 +117,13 @@ const ActionSchema = z.looseObject({
   expiresAt: z.string(),
   // It runs from the owner's wallet: approving needs a sign-in on this page.
   ownerSignIn: z.boolean().optional(),
+  // A card payment that needs a security code: the card to put it on, and the vault to save it to.
+  cvc: z
+    .looseObject({
+      cardId: z.string(),
+      collect: z.looseObject({ vaultId: z.string(), environment: z.string() })
+    })
+    .optional(),
   error: z.looseObject({ error: z.string(), code: z.string().optional() }).optional(),
   // A card payment's outcome line (order number, the store's message).
   result: z.looseObject({ message: z.string().optional() }).optional().catch(undefined)
@@ -145,6 +155,8 @@ export function Approve({ finishing = false }: { finishing?: boolean }) {
   const [action, setAction] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The security code field, once mounted.
+  const [cvcForm, setCvcForm] = useState<CvcForm | null>(null);
 
   const load = async () => {
     const res = await fetch(path);
@@ -192,10 +204,20 @@ export function Approve({ finishing = false }: { finishing?: boolean }) {
     setBusy(true);
     setError(null);
     try {
+      // The code goes browser to VGS first; the worker is only told it was entered.
+      const cvcCardId = approve ? action?.cvc?.cardId : undefined;
+      if (cvcCardId) {
+        if (!cvcForm) throw new Error('The security code field is not ready.');
+        await cvcForm.save(cvcCardId);
+      }
       const res = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approve, ...(c ? { c } : {}) })
+        body: JSON.stringify({
+          approve,
+          ...(cvcCardId ? { cvcEntered: true } : {}),
+          ...(c ? { c } : {})
+        })
       });
       const data: unknown = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(errorMessage(data) ?? 'Something went wrong. Try again.');
@@ -224,7 +246,20 @@ export function Approve({ finishing = false }: { finishing?: boolean }) {
               <ApproveSignIn base={path} onSignedIn={(id) => setC(id)} />
             </ApproveResign>
           ) : action.status === 'pending' ? (
-            <ApproveActions busy={busy} onDecide={(approve) => void decide(approve)} />
+            <>
+              {action.cvc && (
+                <ApproveCvc
+                  connection={action.cvc.collect}
+                  tokenUrl={`${path}/cvc-token`}
+                  onChange={setCvcForm}
+                />
+              )}
+              <ApproveActions
+                busy={busy}
+                canApprove={!action.cvc || !!cvcForm?.canApprove}
+                onDecide={(approve) => void decide(approve)}
+              />
+            </>
           ) : action.status === 'running' ? (
             <ApproveRunning appName={action.appName} />
           ) : (

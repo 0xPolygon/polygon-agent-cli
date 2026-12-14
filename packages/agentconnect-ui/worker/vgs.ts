@@ -388,6 +388,8 @@ export interface VgsCard {
   attributes: {
     pan_alias?: string;
     cvc_alias?: string;
+    // When the card last changed at VGS (ISO time): a CVC update moves it.
+    updated_at?: string;
     bin?: string;
     last4?: string;
     exp_month?: number | string;

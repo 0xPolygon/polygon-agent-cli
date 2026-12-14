@@ -35,6 +35,11 @@ run_worker_first = [
 #                      tokens go to the owner's browser for the add-card form.
 #                      Without them, saving cards is hidden. The account above
 #                      also needs cards:read and cards:delete.
+#   VGS_CVC_CLIENT_ID / VGS_CVC_CLIENT_SECRET  a third VGS service account with
+#                      ONLY cards:update: its short-lived tokens let the owner's
+#                      browser set a fresh security code on the approval page.
+#                      Without them, a store that needs a code can't be paid
+#                      with a saved card.
 #   VGS_DEMO_CARD      JSON: the hand-vaulted test card's aliases (see
 #                      scripts/vgs-vault-test-card.mjs); with VGS_DEMO_STORES
 #                      (JSON: store origin to name and payment hosts) it turns

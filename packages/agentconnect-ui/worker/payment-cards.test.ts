@@ -37,11 +37,14 @@ const vgsCard = (
 /** VGS as the cards use it: the vault's cards by id, recording every request. */
 function world(cards: VgsCard[]) {
   const vault = new Map(cards.map((c) => [c.id, c]));
-  const s = { requests: [] as string[], deleteStatus: 204 };
+  const s = { requests: [] as string[], deleteStatus: 204, tokenClients: [] as string[] };
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
-    if (url === AUTH) return Response.json({ access_token: 'tok', expires_in: 1200 });
+    if (url === AUTH) {
+      s.tokenClients.push(new URLSearchParams(String(init?.body)).get('client_id') ?? '');
+      return Response.json({ access_token: 'tok', expires_in: 1200 });
+    }
     const id = decodeURIComponent(url.split('/cards/')[1] ?? '');
     s.requests.push(`${method} ${id}`);
     if (method === 'DELETE') {
@@ -57,7 +60,7 @@ function world(cards: VgsCard[]) {
   return { s, vault, client };
 }
 
-function setup(cards: VgsCard[] = []) {
+function setup(cards: VgsCard[] = [], opts: { cvc?: boolean } = {}) {
   const w = world(cards);
   const data = new Map<string, string>();
   const kv = new SealedKv(
@@ -71,10 +74,22 @@ function setup(cards: VgsCard[] = []) {
     new PaymentCards(kv, address, {
       vgs: w.client('backend'),
       collect: w.client('collect'),
+      cvc: opts.cvc === false ? null : w.client('cvc'),
       demoPanAlias: DEMO_ALIAS,
       now: () => NOW
     });
   return { ...w, kv, cards: wallet(WALLET), wallet };
+}
+
+// What a CVC (or expiry) update at VGS leaves on the card.
+function setVault(
+  t: { vault: Map<string, VgsCard> },
+  id: string,
+  attrs: Partial<VgsCard['attributes']>
+) {
+  const card = t.vault.get(id);
+  if (!card) throw new Error(`no card ${id}`);
+  card.attributes = { ...card.attributes, ...attrs };
 }
 
 afterEach(() => resetVgsTokenCache());
@@ -259,5 +274,92 @@ describe('removing a card', () => {
     expect((await t.cards.list()).map((c) => c.id)).toEqual(['card_a']);
     t.s.deleteStatus = 404;
     expect(await t.cards.remove('card_a')).toEqual([]);
+  });
+});
+
+describe('a fresh security code at approval', () => {
+  const SINCE = new Date(NOW - 5 * 60_000).toISOString();
+  const updated = new Date(NOW - 60_000).toISOString();
+
+  it('mints the token for the card-update account, never the add-card or backend one', async () => {
+    const t = setup([vgsCard('card_a')]);
+    await t.cards.add('card_a');
+    t.s.tokenClients.length = 0;
+    await t.cards.cvcToken('card_a');
+    expect(t.s.tokenClients).toEqual(['cvc']);
+  });
+
+  it('refuses a token for a card that is not in this wallet, or when the account is not set up', async () => {
+    const t = setup([vgsCard('card_a')]);
+    await expect(t.cards.cvcToken('card_a')).rejects.toMatchObject({ status: 404 });
+    expect(t.s.tokenClients).toEqual([]);
+    const off = setup([vgsCard('card_a')], { cvc: false });
+    await off.cards.add('card_a');
+    await expect(off.cards.cvcToken('card_a')).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("takes the alias VGS holds once the card changed after asking, stamped with VGS's update time", async () => {
+    const t = setup([vgsCard('card_a', { cvc_alias: 'tok_100', updated_at: updated })]);
+    await t.cards.add('card_a');
+    const baseline = await t.cards.cvcBaseline('card_a');
+    expect(baseline).toBe(updated);
+    // Nothing set since asking.
+    await expect(
+      t.cards.freshCvc({ cardId: 'card_a', baseline, since: SINCE })
+    ).rejects.toMatchObject({ status: 409, code: 'cvc_not_saved' });
+    // VGS derives the alias from the code: typing the same code again keeps it and moves only the update time.
+    const typed = new Date(NOW + 1000).toISOString();
+    setVault(t, 'card_a', { cvc_alias: 'tok_100', updated_at: typed });
+    expect(await t.cards.freshCvc({ cardId: 'card_a', baseline, since: SINCE })).toEqual({
+      alias: 'tok_100',
+      at: typed
+    });
+  });
+
+  it('falls back to when the approval was asked if VGS gave no update time then', async () => {
+    const t = setup([vgsCard('card_a', { cvc_alias: 'tok_100' })]);
+    await t.cards.add('card_a');
+    expect(await t.cards.cvcBaseline('card_a')).toBeNull();
+    setVault(t, 'card_a', { updated_at: updated });
+    await expect(
+      t.cards.freshCvc({ cardId: 'card_a', baseline: null, since: new Date(NOW).toISOString() })
+    ).rejects.toMatchObject({ code: 'cvc_not_saved' });
+    expect(
+      await t.cards.freshCvc({ cardId: 'card_a', baseline: null, since: SINCE })
+    ).toMatchObject({ alias: 'tok_100' });
+  });
+
+  it('pays one approval per code entry: a second approval on the same card needs its own', async () => {
+    const t = setup([vgsCard('card_a', { cvc_alias: 'tok_100', updated_at: updated })]);
+    await t.cards.add('card_a');
+    // Both asked before the owner typed anything.
+    const a = await t.cards.cvcBaseline('card_a');
+    const b = await t.cards.cvcBaseline('card_a');
+    setVault(t, 'card_a', { updated_at: new Date(NOW + 1000).toISOString() });
+    await t.cards.freshCvc({ cardId: 'card_a', baseline: a, since: SINCE });
+    await expect(
+      t.cards.freshCvc({ cardId: 'card_a', baseline: b, since: SINCE })
+    ).rejects.toMatchObject({ code: 'cvc_not_saved' });
+    // The claim is on the card, so another connection of the same wallet is refused too.
+    await expect(
+      t.wallet(WALLET).freshCvc({ cardId: 'card_a', baseline: b, since: SINCE })
+    ).rejects.toMatchObject({ code: 'cvc_not_saved' });
+    // Typing the same code again for the second is a new entry.
+    setVault(t, 'card_a', { updated_at: new Date(NOW + 2000).toISOString() });
+    expect(await t.cards.freshCvc({ cardId: 'card_a', baseline: b, since: SINCE })).toMatchObject({
+      alias: 'tok_100'
+    });
+  });
+
+  it('refuses a card with no code at all, and a card that is not in this wallet', async () => {
+    const t = setup([vgsCard('card_a'), vgsCard('card_b')]);
+    await t.cards.add('card_a');
+    await expect(
+      t.cards.freshCvc({ cardId: 'card_a', baseline: null, since: SINCE })
+    ).rejects.toMatchObject({ code: 'cvc_not_saved' });
+    await expect(
+      t.cards.freshCvc({ cardId: 'card_b', baseline: null, since: SINCE })
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(t.cards.cvcBaseline('card_b')).rejects.toMatchObject({ status: 404 });
   });
 });
