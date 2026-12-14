@@ -5,6 +5,8 @@
 
 import { z } from 'zod/v4';
 
+import type { AgentTokenPayment } from './payment-cards.ts';
+
 // Currencies without minor units, and those with three.
 const ZERO_DECIMAL = new Set(['jpy', 'krw', 'vnd', 'clp', 'isk', 'ugx', 'xaf', 'xof', 'pyg']);
 const THREE_DECIMAL = new Set(['kwd', 'bhd', 'jod', 'omr', 'tnd', 'lyd']);
@@ -37,6 +39,11 @@ export interface BrowserPay {
   // The code the owner typed for this approval. Set only by the worker when it is approved, kept
   // in this approval's record alone and never shown to the agent or the page.
   cvc?: { alias: string; at: string };
+  // The card pays with its Mastercard agent token instead of its number and CVC.
+  agentToken?: boolean;
+  // The token's number and one-time code for this approval, as aliases. Set only by the worker when
+  // it is approved, like `cvc`.
+  token?: AgentTokenPayment;
 }
 
 // Which tab a script works on. Before the payment: the last one, as the agent

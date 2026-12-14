@@ -229,7 +229,8 @@ const browserPay = z.looseObject({
   storeName: z.string(),
   paymentHosts: z.array(z.string()),
   card: z.looseObject({ id: z.string().optional(), brand: z.string(), last4: z.string() }),
-  cvcRequired: z.boolean().optional()
+  cvcRequired: z.boolean().optional(),
+  agentToken: z.boolean().optional()
 });
 
 const spendRequest = z.discriminatedUnion('op', [

@@ -12,6 +12,11 @@
 import type { Env } from './index.ts';
 
 const API = { sandbox: 'https://sandbox.vgsapi.com', live: 'https://vgsapi.com' } as const;
+// The Vault API, where loose values become aliases: one host per tenant.
+const VAULT_API = {
+  sandbox: (vault: string) => `https://${vault}.sandbox.vault-api.verygoodvault.com`,
+  live: (vault: string) => `https://${vault}.live.vault-api.verygoodvault.com`
+} as const;
 const AUTH_URL = 'https://auth.verygoodsecurity.com/auth/realms/vgs/protocol/openid-connect/token';
 const JSON_API = 'application/vnd.api+json';
 // A hung call must not hold up a payment (it runs inside a Durable Object alarm).
@@ -46,6 +51,8 @@ export interface AliasRef {
   length?: number;
   // CVC aliases are VOLATILE (an hour at most); card numbers are PERSISTENT.
   storage?: 'PERSISTENT' | 'VOLATILE';
+  // Only for loose aliases (not a vaulted card's own), such as an agent token's number and code.
+  format?: 'card_number' | 'card_cvc';
 }
 
 export interface RevealCard {
@@ -230,15 +237,22 @@ export class Vgs {
     });
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T | null> {
+  // The card and session APIs speak JSON:API; the agent-token and vault APIs plain JSON.
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts: { type?: string; base?: string } = {}
+  ): Promise<T | null> {
+    const type = opts.type ?? JSON_API;
     for (let attempt = 0; ; attempt++) {
-      const res = await this.f(`${this.base}${path}`, {
+      const res = await this.f(`${opts.base ?? this.base}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${await this.token()}`,
           'VGS-Tenant': this.cfg.vaultId,
-          Accept: JSON_API,
-          ...(body === undefined ? {} : { 'Content-Type': JSON_API })
+          Accept: type,
+          ...(body === undefined ? {} : { 'Content-Type': type })
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS)
@@ -250,10 +264,13 @@ export class Vgs {
       if (res.status === 204) return null;
       const data = (await res.json().catch(() => ({}))) as T & {
         errors?: { code?: string; title?: string }[];
+        error?: unknown;
       };
       if (!res.ok) {
-        // Only the code: titles and details can echo what we sent.
-        const code = data.errors?.[0]?.code ?? 'vgs_error';
+        // Only a code-shaped code: titles, details and odd codes can echo what we sent (card data included).
+        const raw = data.errors?.[0]?.code ?? data.error;
+        const code =
+          typeof raw === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(raw) ? raw : 'vgs_error';
         throw new VgsError(
           res.status,
           code,
@@ -364,6 +381,115 @@ export class Vgs {
   }
 
   /**
+   * Enrols a saved card for a network agent token (Mastercard Agent Pay).
+   * Null when the network wants a cardholder step first (an OTP or passkey):
+   * we don't run those, so such a card keeps paying with its number and code.
+   */
+  async enrolAgentToken(params: {
+    cardId: string;
+    email: string;
+  }): Promise<{ id: string | null; ready: boolean }> {
+    const doc = await this.call<AgentTokenDocument>(
+      'POST',
+      `/cards/${enc(params.cardId)}/agentic-tokens`,
+      { data: { type: 'agentic_tokens', attributes: { consumer_email: params.email } } },
+      { type: 'application/json' }
+    );
+    const a = doc?.data?.attributes;
+    const ready =
+      a?.enrollment?.status === 'ACTIVE' &&
+      a.cardholder_verification === 'none' &&
+      a.agentic_enrollment_required !== true;
+    return { id: doc?.data?.id ?? null, ready };
+  }
+
+  /**
+   * A payment credential for one purchase: the token's number and expiry, and a
+   * fresh 3-digit code (DTVV) that takes the CVC's place. Secret, like a card number.
+   */
+  async agentCredential(params: {
+    cardId: string;
+    tokenId: string;
+    amount?: { value: number; currencyNumeric: string };
+    merchantName: string;
+    merchantUrl: string;
+  }): Promise<AgentCredential> {
+    const { cardId, tokenId, amount, merchantName, merchantUrl } = params;
+    const doc = await this.call<CredentialDocument>(
+      'POST',
+      `/cards/${enc(cardId)}/agentic-tokens/${enc(tokenId)}/cryptograms`,
+      {
+        data: {
+          type: 'cryptograms',
+          attributes: {
+            dynamic_data_type: 'DTVV',
+            ...(amount
+              ? {
+                  transaction_amount: amount.value,
+                  transaction_currency_code: amount.currencyNumeric
+                }
+              : {}),
+            merchant_name: merchantName,
+            merchant_url: merchantUrl
+          }
+        }
+      },
+      { type: 'application/json' }
+    );
+    const a = doc?.data?.attributes;
+    // Numbers in the sandbox; read either way in case the API sends strings.
+    const month = Number(a?.exp_month);
+    const year = Number(a?.exp_year);
+    if (
+      a?.status !== 'COMPLETED' ||
+      !a.network_token ||
+      !/^\d{13,19}$/.test(a.network_token) ||
+      !a.cryptogram?.value ||
+      !/^\d{3}$/.test(a.cryptogram.value) ||
+      !(Number.isInteger(month) && month >= 1 && month <= 12) ||
+      !(Number.isInteger(year) && year > 0)
+    ) {
+      throw new VgsError(502, 'no_credential', 'VGS returned no usable payment credential');
+    }
+    return {
+      number: a.network_token,
+      code: a.cryptogram.value,
+      expMonth: month,
+      expYear: year < 100 ? 2000 + year : year
+    };
+  }
+
+  /** Deletes a card's agent token; one already gone counts as deleted. */
+  async deleteAgentToken(params: { cardId: string; tokenId: string }): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/cards/${enc(params.cardId)}/agentic-tokens/${enc(params.tokenId)}`,
+      undefined,
+      { type: 'application/json' }
+    ).catch((err) => {
+      if (!(err instanceof VgsError && err.status === 404)) throw err;
+    });
+  }
+
+  /** Vaults values for an hour at most (VOLATILE) and returns their aliases, in order. */
+  async volatileAliases(values: string[]): Promise<string[]> {
+    const doc = await this.call<{ data?: { aliases?: { alias?: string }[] }[] }>(
+      'POST',
+      '/aliases',
+      { data: values.map((value) => ({ value, format: 'UUID', storage: 'VOLATILE' })) },
+      {
+        type: 'application/json',
+        base: VAULT_API[this.cfg.environment ?? 'sandbox'](this.cfg.vaultId)
+      }
+    );
+    const aliases = (doc?.data ?? []).map((d) => d.aliases?.[0]?.alias ?? '');
+    if (aliases.length !== values.length || aliases.some((a) => !a)) {
+      throw new VgsError(502, 'unexpected_response', 'VGS returned too few aliases');
+    }
+    return aliases;
+  }
+
+  /**
    * The tenant's forward proxy CA, the same for every session: a browser can
    * trust it before any session exists.
    */
@@ -400,6 +526,37 @@ export interface VgsCard {
   };
   // Beside the attributes, not in them: what the add-card form tagged the card with.
   meta?: Record<string, string>;
+}
+
+/** An agent token's credential for one purchase. Secret: never in logs or tool results. */
+export interface AgentCredential {
+  number: string;
+  code: string;
+  expMonth: number;
+  expYear: number;
+}
+
+interface AgentTokenDocument {
+  data?: {
+    id?: string;
+    attributes?: {
+      enrollment?: { status?: string };
+      cardholder_verification?: string;
+      agentic_enrollment_required?: boolean;
+    };
+  };
+}
+
+interface CredentialDocument {
+  data?: {
+    attributes?: {
+      status?: string;
+      network_token?: string;
+      exp_month?: number | string;
+      exp_year?: number | string;
+      cryptogram?: { value?: string };
+    };
+  };
 }
 
 interface SessionDocument {

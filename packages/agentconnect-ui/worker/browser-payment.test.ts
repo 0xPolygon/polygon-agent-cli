@@ -1143,4 +1143,79 @@ describe('paying with a saved card', () => {
       expect(await t.checkouts.status(id, null)).toMatchObject({ reason: 'page_changed' });
     });
   });
+
+  describe('a card with an agent token', () => {
+    const TOKEN = {
+      tokenId: 'agt_1',
+      numberAlias: 'tok_vol_number',
+      codeAlias: 'tok_vol_code',
+      bin: '518615',
+      length: 16,
+      last4: '3279',
+      expMonth: 1,
+      expYear: 2030
+    };
+    const withToken = async () => {
+      const saved = savedCards([{ ...SAVED, agentTokenId: 'agt_1' }]);
+      await saved.ready;
+      return {
+        saved,
+        ...setup({ cards: saved, config: config(CARD, { ...STORE, cvcRequired: true }) })
+      };
+    };
+
+    it('asks to pay with the token, with no security code even where the store needs one', async () => {
+      const t = await withToken();
+      const { request } = await t.awaiting();
+      expect(request).toMatchObject({ agentToken: true, cvcRequired: false });
+      expect(request.token).toBeUndefined();
+    });
+
+    it("types the token's number, code and expiry from this approval, and nothing from the card", async () => {
+      const t = await withToken();
+      t.s.afterPay = THANKS;
+      const { request } = await t.awaiting();
+      const at = new Date(t.clock() - 60_000).toISOString();
+      await t.checkouts.payApproved({ ...request, token: { ...TOKEN, at } }, 'a1');
+      expect(t.v.s.created[0]?.cards[0]).toEqual({
+        number: {
+          alias: 'tok_vol_number',
+          format: 'card_number',
+          bin: '518615',
+          length: 16,
+          storage: 'VOLATILE'
+        },
+        cvc: { alias: 'tok_vol_code', format: 'card_cvc', storage: 'VOLATILE' }
+      });
+      expect(t.s.payArgs[0]).toMatchObject({ expiry: '01/30' });
+    });
+
+    it('sends no card without a fresh token, or once the card has lost its token', async () => {
+      const t = await withToken();
+      const { id, request } = await t.awaiting();
+      const old = new Date(t.clock() - 56 * 60_000).toISOString();
+      await expect(
+        t.checkouts.payApproved({ ...request, token: { ...TOKEN, at: old } }, 'a1')
+      ).rejects.toMatchObject({ code: 'payment_failed' });
+      expect(await t.checkouts.status(id, null)).toMatchObject({ reason: 'card_token_expired' });
+
+      const u = await withToken();
+      const second = await u.awaiting();
+      await u.saved.set([SAVED]);
+      const at = new Date(u.clock()).toISOString();
+      await expect(
+        u.checkouts.payApproved({ ...second.request, token: { ...TOKEN, at } }, 'a1')
+      ).rejects.toMatchObject({ code: 'payment_failed' });
+      expect(await u.checkouts.status(second.id, null)).toMatchObject({ reason: 'page_changed' });
+
+      // Re-enrolled since the approval: the code was made from the old token, so it isn't sent.
+      const w = await withToken();
+      const third = await w.awaiting();
+      await w.saved.set([{ ...SAVED, agentTokenId: 'agt_2' }]);
+      await expect(
+        w.checkouts.payApproved({ ...third.request, token: { ...TOKEN, at } }, 'a1')
+      ).rejects.toMatchObject({ code: 'payment_failed' });
+      expect([...t.v.s.created, ...u.v.s.created, ...w.v.s.created]).toEqual([]);
+    });
+  });
 });
