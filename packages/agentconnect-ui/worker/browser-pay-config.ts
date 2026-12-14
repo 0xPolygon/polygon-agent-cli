@@ -61,7 +61,8 @@ const Stores = z.record(
 export type StoreConfig = z.infer<typeof Store>;
 
 export interface PayConfig {
-  card: DemoCard;
+  // The fallback for an owner with no saved cards; null when none is set up.
+  card: DemoCard | null;
   stores: Record<string, StoreConfig>;
 }
 
@@ -82,12 +83,20 @@ function parse<T>(name: string, raw: string, schema: z.ZodType<T>): T | null {
   return parsed.data;
 }
 
-/** The card and stores, or null where either isn't set or doesn't parse (paying is then off). */
+/** The fallback card, or null where it isn't set or doesn't parse. */
+export function demoCard(raw: string | undefined): DemoCard | null {
+  return raw ? parse('VGS_DEMO_CARD', raw, Card) : null;
+}
+
+/**
+ * The stores, and the fallback card if any. Null where the stores aren't set
+ * or don't parse (paying is then off); a bad card only drops the fallback,
+ * since owners' saved cards don't depend on it.
+ */
 export function payConfig(env: { VGS_DEMO_CARD?: string; VGS_DEMO_STORES?: string }) {
-  if (!env.VGS_DEMO_CARD || !env.VGS_DEMO_STORES) return null;
-  const card = parse('VGS_DEMO_CARD', env.VGS_DEMO_CARD, Card);
+  if (!env.VGS_DEMO_STORES) return null;
   const stores = parse('VGS_DEMO_STORES', env.VGS_DEMO_STORES, Stores);
-  return card && stores ? ({ card, stores } satisfies PayConfig) : null;
+  return stores ? ({ card: demoCard(env.VGS_DEMO_CARD), stores } satisfies PayConfig) : null;
 }
 
 /** Whether the card's CVC alias is still good for a session created at `now`. */
