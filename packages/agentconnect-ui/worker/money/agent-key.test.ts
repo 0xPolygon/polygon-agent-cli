@@ -5,6 +5,7 @@ import type { RemoteAccessClient } from '@polygonlabs/oms-wallet';
 import type { KeyRecord, KeyResponse, KeyStorage } from './agent-key.ts';
 
 import { AgentKey } from './agent-key.ts';
+import { MoneyError } from './errors.ts';
 import { buildPlan, planToJson } from './plan.ts';
 import { httpError, PRICES, START, WALLET } from './test-fakes.ts';
 
@@ -46,7 +47,7 @@ function setup(client: Partial<RemoteAccessClient> = {}) {
         new Request('https://agent-key/', { method: 'POST', body: JSON.stringify(req) })
       )
     ).json()) as KeyResponse;
-  return { storage, ask, calls };
+  return { storage, ask, calls, key };
 }
 
 describe('AgentKey', () => {
@@ -257,5 +258,105 @@ describe('AgentKey request validation', () => {
 
   it('refuses a body that is not an object', async () => {
     refused(await setup().ask(null));
+  });
+});
+
+describe('AgentKey card payments in a browser checkout', () => {
+  const PAY = {
+    op: 'browser_pay',
+    checkoutId: 'bco_1',
+    browserId: 'cb_1',
+    origin: 'https://shop.example',
+    url: 'https://shop.example/pay',
+    totalMinor: 3650,
+    currency: 'USD',
+    description: 'A jacket',
+    summary: 'Jacket x1 $36.50 | Total $36.50',
+    storeName: 'Shop',
+    paymentHosts: ['pay.example.com'],
+    card: { brand: 'Mastercard', last4: '4574' }
+  };
+
+  async function proposed(payer: (req: unknown, actionId: string) => Promise<unknown>) {
+    const t = setup();
+    t.key.browserPayer = () => ({ payApproved: payer });
+    await t.ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const res = (await t.ask({
+      op: 'propose',
+      wallet: WALLET,
+      appName: 'Claude',
+      request: PAY
+    })) as {
+      value: {
+        actionId: string;
+        title: string;
+        details: { label: string; value: string }[];
+        expiresAt: string;
+      };
+    };
+    return { ...t, action: res.value };
+  }
+
+  it('asks the owner to approve what will be paid, for ten minutes', async () => {
+    const { action } = await proposed(async () => ({}));
+    expect(action.title).toBe('Pay $36.50 at Shop');
+    expect(action.details).toEqual(
+      expect.arrayContaining([
+        { label: 'Store', value: 'https://shop.example' },
+        { label: 'As shown by the store', value: 'Jacket x1 $36.50 | Total $36.50' },
+        { label: 'The agent says it is for', value: 'A jacket' },
+        { label: 'Card', value: 'Mastercard ••••4574' },
+        { label: 'Card details go only to', value: 'pay.example.com' }
+      ])
+    );
+    expect(Date.parse(action.expiresAt) - START.getTime()).toBe(10 * 60_000);
+  });
+
+  it('runs the payment once, only after approval', async () => {
+    const seen: unknown[] = [];
+    const ids: string[] = [];
+    const t = await proposed(async (req, id) => {
+      seen.push(req);
+      ids.push(id);
+      return { status: 'paid' };
+    });
+    await t.key.idle();
+    expect(seen).toEqual([]);
+    await t.ask({ op: 'decide', wallet: WALLET, id: t.action.actionId, approve: true });
+    await t.key.idle();
+    // The request it ran is the one the owner approved, without the op or wallet.
+    const { op: _op, ...approved } = PAY;
+    expect(seen).toEqual([approved]);
+    // And it is told which approval it runs for: the page is held for that one only.
+    expect(ids).toEqual([t.action.actionId]);
+    expect(await t.ask({ op: 'action', wallet: WALLET, id: t.action.actionId })).toMatchObject({
+      value: { status: 'done', result: { status: 'paid' } }
+    });
+    expect(
+      await t.ask({ op: 'decide', wallet: WALLET, id: t.action.actionId, approve: true })
+    ).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    await t.key.idle();
+    expect(seen).toHaveLength(1);
+  });
+
+  it('keeps a failed payment failed, with its code, and does not run it again', async () => {
+    let runs = 0;
+    const t = await proposed(async () => {
+      runs++;
+      throw new MoneyError({ code: 'payment_unconfirmed', message: 'The store did not confirm.' });
+    });
+    await t.ask({ op: 'decide', wallet: WALLET, id: t.action.actionId, approve: true });
+    await t.key.idle();
+    expect(await t.ask({ op: 'action', wallet: WALLET, id: t.action.actionId })).toMatchObject({
+      value: { status: 'failed', error: { code: 'payment_unconfirmed' } }
+    });
+    expect(runs).toBe(1);
+  });
+
+  it('cannot be asked for directly, only proposed', async () => {
+    expect(await setup().ask({ ...PAY, wallet: WALLET })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_input' }
+    });
   });
 });

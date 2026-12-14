@@ -12,6 +12,8 @@ import type { Env } from './index.ts';
 const API = { sandbox: 'https://sandbox.vgsapi.com', live: 'https://vgsapi.com' } as const;
 const AUTH_URL = 'https://auth.verygoodsecurity.com/auth/realms/vgs/protocol/openid-connect/token';
 const JSON_API = 'application/vnd.api+json';
+// A hung call must not hold up a payment (it runs inside a Durable Object alarm).
+const CALL_TIMEOUT_MS = 15_000;
 
 // Limits of the API (version 2026-11-12).
 export const MAX_ALLOWED_HOSTS = 20;
@@ -79,7 +81,8 @@ export interface RevealSessionStatus {
   state: RevealSessionState;
   expiresAt: string;
   allowedHosts: string[];
-  revealCount: number;
+  // How often VGS put the real card in; null when VGS didn't say (unknown is not zero).
+  revealCount: number | null;
   refusalCount: number;
 }
 
@@ -174,7 +177,8 @@ export class Vgs {
         grant_type: 'client_credentials',
         client_id: this.cfg.clientId,
         client_secret: this.cfg.clientSecret
-      }).toString()
+      }).toString(),
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS)
     });
     const body = (await res.json().catch(() => ({}))) as {
       access_token?: string;
@@ -205,7 +209,8 @@ export class Vgs {
           Accept: JSON_API,
           ...(body === undefined ? {} : { 'Content-Type': JSON_API })
         },
-        body: body === undefined ? undefined : JSON.stringify(body)
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS)
       });
       if (res.status === 401 && attempt === 0) {
         tokens.delete(this.cfg.clientId);
@@ -303,7 +308,12 @@ export class Vgs {
         state: a.state ?? 'expired',
         expiresAt: a.expires_at ?? '',
         allowedHosts: a.allowed_hosts ?? [],
-        revealCount: a.reveal_count ?? 0,
+        revealCount:
+          typeof a.reveal_count === 'number' &&
+          Number.isInteger(a.reveal_count) &&
+          a.reveal_count >= 0
+            ? a.reveal_count
+            : null,
         refusalCount: a.refusal_count ?? 0
       };
     } catch (err) {
@@ -348,7 +358,7 @@ interface SessionDocument {
       state?: RevealSessionState;
       expires_at?: string;
       allowed_hosts?: string[];
-      reveal_count?: number;
+      reveal_count?: unknown;
       refusal_count?: number;
       cards?: {
         label?: string;
@@ -365,7 +375,9 @@ interface SessionDocument {
 const enc = encodeURIComponent;
 
 /** The tenant's client, or null where its credentials aren't set. */
-export function vgs(env: Env): Vgs | null {
+export function vgs(
+  env: Pick<Env, 'VGS_VAULT_ID' | 'VGS_CLIENT_ID' | 'VGS_CLIENT_SECRET'>
+): Vgs | null {
   if (!env.VGS_VAULT_ID || !env.VGS_CLIENT_ID || !env.VGS_CLIENT_SECRET) return null;
   return new Vgs({
     vaultId: env.VGS_VAULT_ID,

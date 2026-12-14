@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { BROWSER_TOOLS, policyOf, profileForClient, PROFILES } from './profiles.ts';
+import {
+  BROWSER_PAY_TOOLS,
+  BROWSER_TOOLS,
+  policyOf,
+  profileForClient,
+  PROFILES
+} from './profiles.ts';
 
 describe('client profiles', () => {
   it('maps a configured client id to its profile', () => {
@@ -48,7 +54,7 @@ describe('client profiles', () => {
     expect(PROFILES.muse).toEqual({
       ...PROFILES.standard,
       tools: PROFILES.standard.tools.filter(
-        (t) => !(BROWSER_TOOLS as readonly string[]).includes(t)
+        (t) => !([...BROWSER_TOOLS, ...BROWSER_PAY_TOOLS] as readonly string[]).includes(t)
       )
     });
   });
@@ -75,7 +81,8 @@ describe('client profiles', () => {
       'polymarket_redeem',
       'polymarket_withdraw',
       'get_action',
-      ...BROWSER_TOOLS
+      ...BROWSER_TOOLS,
+      ...BROWSER_PAY_TOOLS
     ]);
   });
 });
