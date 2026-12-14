@@ -218,7 +218,7 @@ export class PaymentCards {
     const vgsCard = await viaVgs(() => this.deps.vgs.getCard(cardId));
     if (!vgsCard) throw new CardError(404, 'card_not_found', 'No such card.');
     // The form tags the card with the owner's wallet; a card tagged for another wallet is not theirs to add.
-    const owner = vgsCard.attributes?.meta?.owner_wallet;
+    const owner = vgsCard.meta?.owner_wallet;
     if (owner !== undefined && owner.toLowerCase() !== this.wallet.toLowerCase()) {
       throw new CardError(409, 'card_not_yours', 'That card belongs to another wallet.');
     }

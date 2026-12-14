@@ -395,8 +395,9 @@ export interface VgsCard {
     card_brand?: string;
     enriched_attributes?: { card_properties?: { card_brand?: string } };
     cardholder?: { name?: string };
-    meta?: Record<string, string>;
   };
+  // Beside the attributes, not in them: what the add-card form tagged the card with.
+  meta?: Record<string, string>;
 }
 
 interface SessionDocument {
