@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { policyOf, profileForClient, PROFILES } from './profiles.ts';
+import { BROWSER_TOOLS, policyOf, profileForClient, PROFILES } from './profiles.ts';
 
 describe('client profiles', () => {
   it('maps a configured client id to its profile', () => {
@@ -45,7 +45,12 @@ describe('client profiles', () => {
   it('has the owner approve each ChatGPT spend, with bundles, and lets Muse spend like a standard client', () => {
     expect(PROFILES.openai).toMatchObject({ movesMoney: true, ownerApproves: true });
     expect(PROFILES.openai.tools).toEqual([...PROFILES.standard.tools, 'propose_bundle']);
-    expect(PROFILES.muse).toEqual({ ...PROFILES.standard });
+    expect(PROFILES.muse).toEqual({
+      ...PROFILES.standard,
+      tools: PROFILES.standard.tools.filter(
+        (t) => !(BROWSER_TOOLS as readonly string[]).includes(t)
+      )
+    });
   });
 
   it('gives standard clients every tool and an allowance', () => {
@@ -69,7 +74,8 @@ describe('client profiles', () => {
       'polymarket_cancel',
       'polymarket_redeem',
       'polymarket_withdraw',
-      'get_action'
+      'get_action',
+      ...BROWSER_TOOLS
     ]);
   });
 });

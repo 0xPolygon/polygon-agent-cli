@@ -91,6 +91,12 @@ Read `packages/agentconnect-ui/worker/index.ts` first; it routes everything.
   connecting asks for an allowance, and whether its spends wait for the owner's approval. A client
   is matched to a profile by `profileForClient` there (configured client ids first, then redirect
   URIs); give a client different rules through a profile, not by special-casing tools.
+- **Why browser checkouts run in our own container** (`worker/browser-checkout.ts`,
+  `checkout-browser-host.ts`, `packages/checkout-browser`): agents like ChatGPT have no browser, and a
+  hosted one we don't control can't be given a card safely. Each checkout gets its own Chromium
+  container behind a Durable Object that holds the only copy of the container's control token. The
+  tools appear only where the `CHECKOUT_BROWSER` binding exists (staging), and for now only browse:
+  they never pay. Agent input reaches the browser's scripts as JSON data, never as code.
 - **Why a money-moving connection gets its own key in its own Durable Object**
   (`worker/money/agent-key.ts`): the blast radius of any one connection is its own allowance, and
   the object serialises requests so a nonce or transfer record can't race. Allowance planning
@@ -151,7 +157,8 @@ them for this repo. A standard not listed here applies as written.
   service, only a CLI and two Workers.
 - **Container, cluster, health-endpoint and cloud secret-manager rules** → not applicable. Secrets
   are GitHub environment secrets uploaded with the Worker deploy. *Why:* nothing here runs in a
-  container or cluster.
+  cluster; the one container, the checkout browser, is a Cloudflare Container the Worker starts and
+  stops for each checkout.
 - **No `tsx`** → `tsx` is used only by dev-time scripts (the CLI's `dev` script and the root
   runner script); it never reaches the shipped bundle. *Why:* the CLI's sources include JSX, which
   Node's native type stripping does not handle.

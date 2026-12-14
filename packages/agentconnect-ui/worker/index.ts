@@ -48,6 +48,8 @@ import { SealedKv } from './store.ts';
 
 // Each connection that moves money has its own key in a Durable Object.
 export { AgentKey } from './money/agent-key.ts';
+// One object per browser checkout, owning its container.
+export { CheckoutBrowserHost } from './checkout-browser-host.ts';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -68,6 +70,9 @@ export interface Env {
   OMS_PUBLISHABLE_KEY?: string;
   // MCP clients with their own rules: JSON, OAuth client id to profile (profiles.ts).
   MCP_CLIENT_PROFILES?: string;
+  // Our own checkout browsers: one container per checkout, each behind a
+  // Durable Object (checkout-browser-host.ts). Without it the browser tools are hidden.
+  CHECKOUT_BROWSER?: DurableObjectNamespace;
   // VGS Agent Web Gateway, the card provider for browser checkouts
   // (worker/vgs.ts): the tenant and a service account with reveal-sessions
   // read and write. Sandbox only for now.
