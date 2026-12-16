@@ -1,0 +1,31 @@
+version: 2
+updates:
+  # One grouped pull request per ecosystem per month: every pull request costs a human approval
+  # in each consumer repository, so the count is kept to a handful a month instead of one per
+  # dependency. Security updates are grouped the same way, in their own group, because
+  # Dependabot never mixes security updates with version updates.
+  - package-ecosystem: github-actions
+    directories: ['/']
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      # Every action, first- and third-party, major versions included, arrives in this one
+      # pull request. The shared pipelines repository is the exception: it keeps third-party
+      # action majors separate because its callers pick up each change as soon as it merges.
+      actions: { patterns: ['*'] }
+      actions-security: { applies-to: security-updates, patterns: ['*'] }
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: monthly }
+    # lockfile-only never proposes a version that needs a package.json change, so a major
+    # upgrade is a deliberate hand edit; semver-major-days only delays majors that an
+    # open-ended range already allows.
+    versioning-strategy: lockfile-only
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 14
+      semver-major-days: 90
+      exclude: ['@polygonlabs/*', '@maticnetwork/*', '@agglayer/*', '@0xsequence/*', '@0xtrails/*']
+    groups:
+      npm-minor-patch: { patterns: ['*'], update-types: [minor, patch] }
+      npm-security: { applies-to: security-updates, patterns: ['*'] }
