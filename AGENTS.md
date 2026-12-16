@@ -174,5 +174,4 @@ them for this repo. A standard not listed here applies as written.
   the four HTML elements the README headers use.
 - **Test assertion style** → the team's Chai-chain style rule is not applied here; tests use
   Vitest's standard matchers.
-- **Dependency-update automation** → none is configured.
 - **Licence** → MIT.
