@@ -20,6 +20,6 @@
     "wrangler": "^4.154.0"
   },
   "dependencies": {
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   }
 }
