@@ -1,5 +1,11 @@
 # @polygonlabs/oidc-relay
 
+## 0.0.4
+
+### Patch Changes
+
+- [#313](https://github.com/0xPolygon/polygon-agent-cli/pull/313) [`2167bff`](https://github.com/0xPolygon/polygon-agent-cli/commit/2167bffae320d54ff055004d5c63ec7da01f87ae) Thanks [@shan8851](https://github.com/shan8851)! - The relay accepts only the values the CLI publishes during sign-in: a Google sign-in URL, a wallet address, and funding links on the agentconnect site. Anything else is refused.
+
 ## 0.0.3
 
 ### Patch Changes
