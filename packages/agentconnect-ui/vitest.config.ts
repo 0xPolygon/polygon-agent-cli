@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { defineWorkersProject } from '@cloudflare/vitest-pool-workers/config';
+import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { defineConfig } from 'vitest/config';
 
 import { outbound } from './worker/test-outbound/index.ts';
@@ -27,34 +27,36 @@ export default defineConfig({
           server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } }
         }
       },
-      defineWorkersProject({
+      {
+        plugins: [
+          cloudflareTest({
+            // No wrangler config: its bindings live under env blocks, and it would load local secrets.
+            main: './worker/index.ts',
+            miniflare: {
+              compatibilityDate: '2026-03-10',
+              durableObjects: { AGENT_KEYS: { className: 'AgentKey', useSQLite: true } },
+              kvNamespaces: ['OAUTH_KV'],
+              ratelimits: {
+                REGISTER_LIMITER: { namespace_id: '1001', simple: { limit: 10, period: 60 } }
+              },
+              bindings: {
+                AGENT_CERT_SECRET: randomBytes(32).toString('hex'),
+                CREDENTIALS_KEY: randomBytes(32).toString('hex'),
+                TRAILS_API_KEY: 'test-trails-key',
+                INDEXER_ACCESS_KEY: 'test-indexer-key',
+                OMS_PUBLISHABLE_KEY: 'pk_sdbx_testproject_testkey'
+              },
+              outboundService: outbound
+            }
+          })
+        ],
         test: {
           name: 'workers',
           include: ['worker/**/*.workers.test.ts'],
-          poolOptions: {
-            workers: {
-              // No wrangler config: its bindings live under env blocks, and it would load local secrets.
-              main: './worker/index.ts',
-              // The outbound fake's log is process-wide, so test files must not overlap.
-              singleWorker: true,
-              miniflare: {
-                compatibilityDate: '2026-03-10',
-                durableObjects: { AGENT_KEYS: { className: 'AgentKey', useSQLite: true } },
-                kvNamespaces: ['OAUTH_KV'],
-                ratelimits: { REGISTER_LIMITER: { simple: { limit: 10, period: 60 } } },
-                bindings: {
-                  AGENT_CERT_SECRET: randomBytes(32).toString('hex'),
-                  CREDENTIALS_KEY: randomBytes(32).toString('hex'),
-                  TRAILS_API_KEY: 'test-trails-key',
-                  INDEXER_ACCESS_KEY: 'test-indexer-key',
-                  OMS_PUBLISHABLE_KEY: 'pk_sdbx_testproject_testkey'
-                },
-                outboundService: outbound
-              }
-            }
-          }
+          // The outbound fake's log is process-wide, so test files must not overlap.
+          fileParallelism: false
         }
-      })
+      }
     ]
   }
 });

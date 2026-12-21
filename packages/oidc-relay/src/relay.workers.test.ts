@@ -1,4 +1,5 @@
-import { SELF, env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
 const base = 'https://relay.test';
@@ -8,29 +9,31 @@ let counter = 0;
 const newSession = (): string => `workers-test-session-${String(++counter).padStart(4, '0')}`;
 
 const post = (path: string, body: unknown): Promise<Response> =>
-  SELF.fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) });
+  exports.default.fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) });
 const register = (session: string, context?: unknown): Promise<Response> =>
   post('/api/login/register', { session, context });
 const getStatus = (session: string): Promise<Response> =>
-  SELF.fetch(`${base}/api/login/status?session=${session}`);
+  exports.default.fetch(`${base}/api/login/status?session=${session}`);
 const nextAction = (session: string): Promise<Response> =>
-  SELF.fetch(`${base}/api/login/next-action?session=${session}`);
+  exports.default.fetch(`${base}/api/login/next-action?session=${session}`);
 
 describe('relay in the Workers runtime', { timeout: 10_000 }, () => {
   it('serves /health and answers preflight, both with CORS', async () => {
-    const health = await SELF.fetch(`${base}/health`);
+    const health = await exports.default.fetch(`${base}/health`);
     expect(health.status).equal(200);
     expect(health.headers.get('access-control-allow-origin')).equal('*');
     expect(await health.json()).deep.equal({ ok: true, service: 'oidc-relay' });
 
-    const preflight = await SELF.fetch(`${base}/api/login/action`, { method: 'OPTIONS' });
+    const preflight = await exports.default.fetch(`${base}/api/login/action`, {
+      method: 'OPTIONS'
+    });
     expect(preflight.status).equal(204);
     expect(preflight.headers.get('access-control-allow-origin')).equal('*');
     expect(preflight.headers.get('access-control-allow-headers')).equal('Content-Type');
   });
 
   it('returns 404 for an unknown path', async () => {
-    const res = await SELF.fetch(`${base}/nope`);
+    const res = await exports.default.fetch(`${base}/nope`);
     expect(res.status).equal(404);
     expect(await res.text()).equal('not found');
   });
@@ -65,7 +68,7 @@ describe('relay in the Workers runtime', { timeout: 10_000 }, () => {
 
   it('rejects bad input at the HTTP edge with CORS on the error', async () => {
     const session = newSession();
-    const badJson = await SELF.fetch(`${base}/api/login/register`, {
+    const badJson = await exports.default.fetch(`${base}/api/login/register`, {
       method: 'POST',
       body: '{'
     });

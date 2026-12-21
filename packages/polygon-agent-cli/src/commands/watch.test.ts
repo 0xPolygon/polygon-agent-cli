@@ -65,6 +65,10 @@ async function run(args: string[]): Promise<Record<string, unknown>> {
   const yargs = (await import('yargs')).default;
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  // Vitest 4 reuses a spy that is already installed, so a second run() in one test would
+  // otherwise read the first run's output.
+  log.mockClear();
+  error.mockClear();
   vi.spyOn(process, 'exit').mockImplementation((() => {
     throw new Error('exit');
   }) as never);

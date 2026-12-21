@@ -15,7 +15,6 @@ onlyBuiltDependencies:
 trustPolicy: no-downgrade
 trustPolicyExclude:
   - 'semver@6.3.1'
-  - 'vite@5.4.21'
 
 overrides:
   '@noble/curves': 1.9.7
@@ -27,6 +26,7 @@ overrides:
   'js-yaml@^4': ^4.3.2
   'markdown-it@^14': ^14.3.3
   'semver@^7': ^7.8.6
+  'sharp@^0.35': ^0.35.5
   'shell-quote@^1': ^1.9.0
   'undici@^7': ^7.30.1
   'ws@^8': ^8.23.0

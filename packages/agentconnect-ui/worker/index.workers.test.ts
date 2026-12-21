@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { env, exports } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { issueSession, SESSION_COOKIE } from './owner-session.ts';
@@ -33,7 +33,7 @@ beforeEach(async () => {
 
 describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
   it('serves OAuth metadata without any outbound call', async () => {
-    const res = await SELF.fetch(`${SITE}/.well-known/oauth-authorization-server`);
+    const res = await exports.default.fetch(`${SITE}/.well-known/oauth-authorization-server`);
     expect(res.status).equal(200);
     expect(await res.json()).property('authorization_endpoint', `${SITE}/authorize`);
     expect(await (await control('/log')).json()).deep.equal([]);
@@ -59,19 +59,23 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     const cookie = await sessionCookie();
     const decline = JSON.stringify({ approve: false });
 
-    expect((await SELF.fetch(url)).status).equal(401);
-    expect((await SELF.fetch(url, { method: 'POST', body: decline })).status).equal(401);
+    expect((await exports.default.fetch(url)).status).equal(401);
+    expect((await exports.default.fetch(url, { method: 'POST', body: decline })).status).equal(401);
     expect(await pending()).property('status', 'pending');
 
-    const view = await SELF.fetch(url, { headers: { cookie } });
+    const view = await exports.default.fetch(url, { headers: { cookie } });
     expect(view.status).equal(200);
     expect(await view.json()).property('status', 'pending');
 
-    const noOrigin = await SELF.fetch(url, { method: 'POST', headers: { cookie }, body: decline });
+    const noOrigin = await exports.default.fetch(url, {
+      method: 'POST',
+      headers: { cookie },
+      body: decline
+    });
     expect(noOrigin.status).equal(401);
     expect(await pending()).property('status', 'pending');
 
-    const otherSite = await SELF.fetch(url, {
+    const otherSite = await exports.default.fetch(url, {
       method: 'POST',
       headers: { cookie, origin: 'https://elsewhere.test' },
       body: decline
@@ -79,7 +83,7 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     expect(otherSite.status).equal(401);
     expect(await pending()).property('status', 'pending');
 
-    const done = await SELF.fetch(url, {
+    const done = await exports.default.fetch(url, {
       method: 'POST',
       headers: { cookie, origin: SITE },
       body: decline
@@ -89,7 +93,7 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
   });
 
   it('sends a denied connection back to the agent with its state, and only for the signed-in owner', async () => {
-    const registered = await SELF.fetch(`${SITE}/oauth/register`, {
+    const registered = await exports.default.fetch(`${SITE}/oauth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -111,7 +115,9 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
       code_challenge: 'x'.repeat(43),
       code_challenge_method: 'S256'
     });
-    const authorize = await SELF.fetch(`${SITE}/authorize?${query}`, { redirect: 'manual' });
+    const authorize = await exports.default.fetch(`${SITE}/authorize?${query}`, {
+      redirect: 'manual'
+    });
     expect(authorize.status).equal(302);
     const connectId = new URL(authorize.headers.get('location') ?? '').searchParams.get('c') ?? '';
     expect(connectId).match(/^[0-9a-f]{32}$/);
@@ -123,20 +129,20 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     await signIn.markSignedIn(connectId, { wallet: WALLET, email: null });
     const deny = JSON.stringify({ c: connectId, allow: false });
 
-    const anonymous = await SELF.fetch(`${SITE}/api/connect/decide`, {
+    const anonymous = await exports.default.fetch(`${SITE}/api/connect/decide`, {
       method: 'POST',
       body: deny
     });
     expect(anonymous.status).equal(401);
 
-    const someoneElse = await SELF.fetch(`${SITE}/api/connect/decide`, {
+    const someoneElse = await exports.default.fetch(`${SITE}/api/connect/decide`, {
       method: 'POST',
       headers: { cookie: await sessionCookie(`0x${'cd'.repeat(20)}`), origin: SITE },
       body: deny
     });
     expect(someoneElse.status).equal(401);
 
-    const owner = await SELF.fetch(`${SITE}/api/connect/decide`, {
+    const owner = await exports.default.fetch(`${SITE}/api/connect/decide`, {
       method: 'POST',
       headers: { cookie: await sessionCookie(), origin: SITE },
       body: deny
@@ -149,7 +155,7 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     expect(back.searchParams.get('state')).equal('state-1');
 
     // The denied request is forgotten: the same link cannot be answered again.
-    const again = await SELF.fetch(`${SITE}/api/connect/decide`, {
+    const again = await exports.default.fetch(`${SITE}/api/connect/decide`, {
       method: 'POST',
       headers: { cookie: await sessionCookie(), origin: SITE },
       body: deny

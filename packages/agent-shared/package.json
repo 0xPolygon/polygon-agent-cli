@@ -19,6 +19,6 @@
   },
   "devDependencies": {
     "viem": "^2.57.3",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   }
 }
