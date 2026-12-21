@@ -1,5 +1,13 @@
 # @polygonlabs/agentconnect-ui
 
+## 0.2.6
+
+### Patch Changes
+
+- [#315](https://github.com/0xPolygon/polygon-agent-cli/pull/315) [`dabbe93`](https://github.com/0xPolygon/polygon-agent-cli/commit/dabbe93dcefbe331f3ca81dae50f0ce783766fc8) Thanks [@shan8851](https://github.com/shan8851)! - Dependency updates with upstream security fixes.
+
+- [#315](https://github.com/0xPolygon/polygon-agent-cli/pull/315) [`7066905`](https://github.com/0xPolygon/polygon-agent-cli/commit/70669056bf5192eaa73660619acc9a3459b5c19e) Thanks [@shan8851](https://github.com/shan8851)! - Update zod to 4.6.7, and @x402 to 2.33 in the CLI and the agentconnect site. Both include upstream security fixes.
+
 ## 0.2.5
 
 ### Patch Changes
