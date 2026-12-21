@@ -1,14 +1,9 @@
-import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
+import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { defineConfig } from 'vitest/config';
 
-export default defineWorkersConfig({
+export default defineConfig({
+  plugins: [cloudflareTest({ wrangler: { configPath: './wrangler.toml' } })],
   test: {
-    exclude: ['**/node_modules/**', 'test/prod-smoke/**'],
-    poolOptions: {
-      workers: {
-        // Per-test storage isolation fails on this worker's Durable Object; tests use unique session ids.
-        isolatedStorage: false,
-        wrangler: { configPath: './wrangler.toml' }
-      }
-    }
+    exclude: ['**/node_modules/**', 'test/prod-smoke/**']
   }
 });

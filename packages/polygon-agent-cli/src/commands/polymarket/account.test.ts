@@ -185,7 +185,9 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.clearAllMocks();
+  // Vitest 4's restoreAllMocks no longer resets vi.fn() mocks, so a mockRejectedValue set in
+  // one test would leak into the next.
+  vi.resetAllMocks();
 });
 
 describe('setup', () => {
