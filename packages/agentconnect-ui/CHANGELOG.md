@@ -1,5 +1,11 @@
 # @polygonlabs/agentconnect-ui
 
+## 0.2.5
+
+### Patch Changes
+
+- [#313](https://github.com/0xPolygon/polygon-agent-cli/pull/313) [`2167bff`](https://github.com/0xPolygon/polygon-agent-cli/commit/2167bffae320d54ff055004d5c63ec7da01f87ae) Thanks [@shan8851](https://github.com/shan8851)! - The sign-in page only follows a Google sign-in link and stops with an error on anything else. The site now sends a Content Security Policy that allows only its own scripts.
+
 ## 0.2.4
 
 ### Patch Changes
