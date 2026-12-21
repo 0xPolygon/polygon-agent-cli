@@ -1,0 +1,5 @@
+# The SPA is served from static assets, which the Worker never sees, so its
+# headers are set here. script-src 'self' without 'unsafe-inline' also stops a
+# javascript: URL from running on this origin, which holds the owner's session.
+/*
+  Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'

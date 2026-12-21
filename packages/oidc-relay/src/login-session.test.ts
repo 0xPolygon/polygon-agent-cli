@@ -61,12 +61,18 @@ describe('LoginSessionCore', () => {
   it('rejects actions after a terminal status', async () => {
     const core = new LoginSessionCore(memoryStore());
     await core.register();
-    await core.setStatus({ status: 'done', walletAddress: '0xabc' });
+    await core.setStatus({
+      status: 'done',
+      walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868'
+    });
     expect(await core.submitAction({ type: 'otp', code: '123456' })).toEqual({
       ok: false,
       error: 'finished'
     });
-    expect(await core.getStatus()).toEqual({ status: 'done', walletAddress: '0xabc' });
+    expect(await core.getStatus()).toEqual({
+      status: 'done',
+      walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868'
+    });
   });
 
   it('deleteAll expires everything (alarm behavior)', async () => {
@@ -108,9 +114,14 @@ describe('parseLoginStatus', () => {
       status: 'otp-invalid',
       attemptsLeft: 2
     });
-    expect(parseLoginStatus({ status: 'done', walletAddress: '0xabc' })).toEqual({
+    expect(
+      parseLoginStatus({
+        status: 'done',
+        walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868'
+      })
+    ).toEqual({
       status: 'done',
-      walletAddress: '0xabc'
+      walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868'
     });
     expect(parseLoginStatus({ status: 'error', message: 'boom' })).toEqual({
       status: 'error',
@@ -141,15 +152,21 @@ describe('parseLoginStatus', () => {
     expect(parseLoginStatus({ status: 'otp-sent', junk: 'x' })).toEqual({
       status: 'otp-sent'
     });
-    expect(parseLoginStatus({ status: 'auth-url', url: 'https://example.com', junk: 'x' })).toEqual(
-      {
-        status: 'auth-url',
-        url: 'https://example.com'
-      }
-    );
-    expect(parseLoginStatus({ status: 'done', walletAddress: '0xabc', junk: 'x' })).toEqual({
+    expect(
+      parseLoginStatus({ status: 'auth-url', url: 'https://accounts.google.com', junk: 'x' })
+    ).toEqual({
+      status: 'auth-url',
+      url: 'https://accounts.google.com'
+    });
+    expect(
+      parseLoginStatus({
+        status: 'done',
+        walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868',
+        junk: 'x'
+      })
+    ).toEqual({
       status: 'done',
-      walletAddress: '0xabc'
+      walletAddress: '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868'
     });
   });
 });
@@ -192,19 +209,63 @@ describe('login context', () => {
     });
   });
 
-  it('done carries funding only when its url is https', () => {
-    expect(
-      parseLoginStatus({ status: 'done', walletAddress: '0xW', funding: { url: 'https://x.co/f' } })
-    ).toEqual({ status: 'done', walletAddress: '0xW', funding: { url: 'https://x.co/f' } });
-    expect(
-      parseLoginStatus({ status: 'done', walletAddress: '0xW', funding: { url: 'http://x.co/f' } })
-    ).toEqual({ status: 'done', walletAddress: '0xW' });
-    expect(
-      parseLoginStatus({ status: 'done', walletAddress: '0xW', funding: { url: 'javascript:1' } })
-    ).toEqual({ status: 'done', walletAddress: '0xW' });
-    expect(parseLoginStatus({ status: 'done', walletAddress: '0xW' })).toEqual({
-      status: 'done',
-      walletAddress: '0xW'
+  it('done drops a funding link that is not https', () => {
+    const w = '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868';
+    for (const url of ['http://agentconnect.polygon.technology/?view=fund', 'javascript:1']) {
+      expect(parseLoginStatus({ status: 'done', walletAddress: w, funding: { url } })).toEqual({
+        status: 'done',
+        walletAddress: w
+      });
+    }
+  });
+});
+
+// The login page sends the browser to auth-url and shows done's wallet and
+// funding link, and anyone can publish a status for a session they registered.
+describe('status values the login page acts on', () => {
+  const google = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=r';
+  const wallet = '0x5cFD2a8D1a2E3b4C5d6E7f8091A2b3C4d5E6E868';
+
+  it('accepts auth-url only as an https URL on Google sign-in', () => {
+    expect(parseLoginStatus({ status: 'auth-url', url: google })).toEqual({
+      status: 'auth-url',
+      url: google
     });
+    for (const url of [
+      "javascript:document.title='x'",
+      'data:text/html,hi',
+      'http://accounts.google.com/o/oauth2/v2/auth',
+      'https://example.com/o/oauth2/v2/auth',
+      'https://accounts.google.com.example.com/',
+      'https://accounts.google.com@example.com/',
+      'not a url'
+    ]) {
+      expect(parseLoginStatus({ status: 'auth-url', url })).toEqual(null);
+    }
+  });
+
+  it('accepts done only with a wallet address', () => {
+    expect(parseLoginStatus({ status: 'done', walletAddress: wallet })).toEqual({
+      status: 'done',
+      walletAddress: wallet
+    });
+    for (const walletAddress of ['0xabc', 'vitalik.eth', `${wallet}00`, '<b>0x</b>']) {
+      expect(parseLoginStatus({ status: 'done', walletAddress })).toEqual(null);
+    }
+  });
+
+  it('keeps a funding link only on an agentconnect host', () => {
+    const ours = `https://agentconnect.polygon.technology/?wallet=${wallet}&chain=137&view=fund`;
+    const local = `http://localhost:5173/?wallet=${wallet}`;
+    for (const url of [ours, local]) {
+      expect(parseLoginStatus({ status: 'done', walletAddress: wallet, funding: { url } })).toEqual(
+        { status: 'done', walletAddress: wallet, funding: { url } }
+      );
+    }
+    for (const url of ['https://example.com/fund', 'http://agentconnect.polygon.technology/']) {
+      expect(parseLoginStatus({ status: 'done', walletAddress: wallet, funding: { url } })).toEqual(
+        { status: 'done', walletAddress: wallet }
+      );
+    }
   });
 });
