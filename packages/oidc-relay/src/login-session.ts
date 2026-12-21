@@ -53,6 +53,42 @@ export function parseLoginContext(c: unknown): LoginContext | undefined {
   return out;
 }
 
+// The login page navigates to auth-url and links to done's funding URL, and
+// anyone can register a session and publish statuses to it, so these values
+// are held to what the CLI actually sends: the SDK's Google sign-in URL, and
+// funding pages on agentconnect itself.
+const GOOGLE_SIGN_IN_HOST = 'accounts.google.com';
+
+export const AGENTCONNECT_HOSTS = new Set([
+  'agentconnect.polygon.technology',
+  'agentconnect.staging.polygon.technology',
+  'localhost',
+  '127.0.0.1'
+]);
+
+function parseUrl(u: string): URL | null {
+  try {
+    return new URL(u);
+  } catch {
+    return null;
+  }
+}
+
+export function isGoogleSignInUrl(u: string): boolean {
+  const url = parseUrl(u);
+  return url !== null && url.protocol === 'https:' && url.hostname === GOOGLE_SIGN_IN_HOST;
+}
+
+// https on an agentconnect host, or http on localhost/127.0.0.1 for local dev.
+export function isAgentconnectUrl(u: string): boolean {
+  const url = parseUrl(u);
+  if (url === null || !AGENTCONNECT_HOSTS.has(url.hostname)) return false;
+  const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  return url.protocol === 'https:' || (isLocal && url.protocol === 'http:');
+}
+
+const WALLET_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
 const VALID_STATUS_VALUES = new Set([
   'awaiting-method',
   'auth-url',
@@ -89,18 +125,14 @@ export function parseLoginStatus(s: unknown): LoginStatus | null {
   const attemptsLeft = (s as { attemptsLeft?: unknown }).attemptsLeft;
   if (attemptsLeft !== undefined && typeof attemptsLeft !== 'number') return null;
 
-  // Funding is a courtesy link: anything but a short https URL is dropped,
-  // leaving the done status itself intact.
+  // Funding is a courtesy link: anything but a short agentconnect URL is
+  // dropped, leaving the done status itself intact.
   const rawFunding = (s as { funding?: { url?: unknown } | null }).funding;
   let funding: { url: string } | undefined;
   if (typeof rawFunding === 'object' && rawFunding !== null) {
     const furl = rawFunding.url;
-    if (typeof furl === 'string' && furl.length <= 2048) {
-      try {
-        if (new URL(furl).protocol === 'https:') funding = { url: furl };
-      } catch {
-        // not a URL; dropped
-      }
+    if (typeof furl === 'string' && furl.length <= 2048 && isAgentconnectUrl(furl)) {
+      funding = { url: furl };
     }
   }
 
@@ -109,7 +141,7 @@ export function parseLoginStatus(s: unknown): LoginStatus | null {
     case 'awaiting-method':
       return { status: 'awaiting-method' };
     case 'auth-url':
-      if (typeof url !== 'string') return null;
+      if (typeof url !== 'string' || !isGoogleSignInUrl(url)) return null;
       return { status: 'auth-url', url };
     case 'otp-sent':
       return { status: 'otp-sent' };
@@ -118,7 +150,7 @@ export function parseLoginStatus(s: unknown): LoginStatus | null {
         ? { status: 'otp-invalid', attemptsLeft }
         : { status: 'otp-invalid' };
     case 'done':
-      if (typeof walletAddress !== 'string') return null;
+      if (typeof walletAddress !== 'string' || !WALLET_ADDRESS.test(walletAddress)) return null;
       return funding
         ? { status: 'done', walletAddress, funding }
         : { status: 'done', walletAddress };

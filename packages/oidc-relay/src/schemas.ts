@@ -5,34 +5,17 @@ import { z } from 'zod';
 
 import type { LoginAction } from './login-session.ts';
 
+import { isAgentconnectUrl } from './login-session.ts';
+
 export const SESSION_ID = /^[A-Za-z0-9_-]{16,64}$/;
 const SessionId = z.string().regex(SESSION_ID);
 
-// Host allowlist for the oidc-callback URL. The callbackUrl is always our own
-// agentconnect /login page (the omsRelayReturnUri) that the OMS relay returned
-// the browser to, so only those hosts (plus localhost for dev) are accepted.
-const ALLOWED_RETURN_HOSTS = new Set([
-  'agentconnect.polygon.technology',
-  'agentconnect.staging.polygon.technology',
-  'localhost',
-  '127.0.0.1'
-]);
-
 // Bound the callback URL the browser hands back after the OMS relay finishes the
-// Google OAuth leg. It must be an https URL, or an http localhost/127.0.0.1 URL
-// for local dev, on one of the allowlisted hosts, so a junk or spoofed value
-// can't be smuggled through as an action.
+// Google OAuth leg. It is always our own agentconnect /login page (the
+// omsRelayReturnUri), so a junk or spoofed value can't be smuggled through as an
+// action.
 export function validCallbackUrl(u: unknown): u is string {
-  if (typeof u !== 'string' || u.length === 0 || u.length > 2048) return false;
-  let url: URL;
-  try {
-    url = new URL(u);
-  } catch {
-    return false;
-  }
-  const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-  if (url.protocol !== 'https:' && !(isLocal && url.protocol === 'http:')) return false;
-  return ALLOWED_RETURN_HOSTS.has(url.hostname);
+  return typeof u === 'string' && u.length > 0 && u.length <= 2048 && isAgentconnectUrl(u);
 }
 
 // Browser-submitted input. Only the known fields of each kind pass through.

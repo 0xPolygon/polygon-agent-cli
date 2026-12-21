@@ -8,7 +8,7 @@ import { AuthPending } from './AuthPending.js';
 import { EmailForm } from './EmailForm.js';
 import { LinkExpired } from './LinkExpired.js';
 import { LoginShell } from './LoginShell.js';
-import { LOGIN_LINE, initialState, reduce } from './machine.js';
+import { LOGIN_LINE, initialState, isGoogleSignInUrl, reduce } from './machine.js';
 import { MethodChoice } from './MethodChoice.js';
 import { NoSession } from './NoSession.js';
 import { OtpForm } from './OtpForm.js';
@@ -200,7 +200,13 @@ export function LoginPage() {
       () => {
         void fetchStatus(session).then((status) => {
           if (status === null) return; // transient failure; keep polling
-          if (status.status === 'auth-url' && !redirected.current && state.kind === 'google-wait') {
+          // Any other auth url goes to the reducer, which fails the sign in.
+          if (
+            status.status === 'auth-url' &&
+            isGoogleSignInUrl(status.url) &&
+            !redirected.current &&
+            state.kind === 'google-wait'
+          ) {
             redirected.current = true;
             window.location.assign(status.url);
             return;

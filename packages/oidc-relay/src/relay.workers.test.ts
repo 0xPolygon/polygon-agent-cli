@@ -170,4 +170,15 @@ describe('relay in the Workers runtime', { timeout: 10_000 }, () => {
     expect(keys.size).equal(0);
     expect(await runDurableObjectAlarm(stub)).equal(false);
   });
+
+  it('refuses an auth-url the login page must not navigate to, and keeps the last status', async () => {
+    const session = newSession();
+    await register(session);
+    const res = await post('/api/login/status', {
+      session,
+      status: { status: 'auth-url', url: "javascript:document.title='x'" }
+    });
+    expect(res.status).equal(400);
+    expect(await (await getStatus(session)).json()).deep.equal({ status: 'awaiting-method' });
+  });
 });

@@ -60,6 +60,21 @@ export type LoginAction =
 
 export const initialState: MachineState = { kind: 'method' };
 
+// Relay statuses can be published by anyone who registers a session, so the
+// page only acts on what the CLI really sends: the SDK's Google sign-in URL
+// (which it navigates to) and a wallet address (which it shows).
+export function isGoogleSignInUrl(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' && url.hostname === 'accounts.google.com';
+  } catch {
+    return false;
+  }
+}
+
+const WALLET_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const INVALID_LINK = 'This sign in link is not valid. Re-run wallet login in your terminal.';
+
 function emailOf(state: MachineState): string {
   return 'email' in state ? state.email : '';
 }
@@ -76,7 +91,11 @@ export function reduce(state: MachineState, event: MachineEvent): MachineState {
     // Terminal statuses win from anywhere.
     if (s.status === 'expired') return { kind: 'expired' };
     if (s.status === 'error') return { kind: 'failed', message: s.message };
+    if (s.status === 'auth-url' && !isGoogleSignInUrl(s.url)) {
+      return { kind: 'failed', message: INVALID_LINK };
+    }
     if (s.status === 'done') {
+      if (!WALLET_ADDRESS.test(s.walletAddress)) return { kind: 'failed', message: INVALID_LINK };
       return s.funding
         ? { kind: 'success', walletAddress: s.walletAddress, funding: s.funding }
         : { kind: 'success', walletAddress: s.walletAddress };
