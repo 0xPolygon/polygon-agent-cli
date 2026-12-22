@@ -8,6 +8,7 @@ import { Connect, isConnectReturn } from './dashboard/Connect.js';
 import { Dashboard } from './dashboard/Dashboard.js';
 import { Onboarding } from './dashboard/Onboarding.js';
 import { currentSession, isWebSigninReturn } from './dashboard/signin.js';
+import { homeView } from './homeView.js';
 import { LoginPage } from './login/LoginPage.js';
 import { isRelayReturn } from './login/returnUrl.js';
 
@@ -38,7 +39,6 @@ function useSession(): Session | null | undefined {
 // ── Main App ──
 function App() {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
-  const walletAddress = params.get('wallet') || '';
   const chainId = Number(params.get('chain') || '137');
   // The Polymarket trading account, when the CLI knows it; positions live there.
   const pm = params.get('pm') ?? '';
@@ -66,29 +66,20 @@ function App() {
     return <LoginPage />;
   }
 
-  return <Home walletAddress={walletAddress} chainId={chainId} pm={pm} params={params} />;
+  return <Home chainId={chainId} pm={pm} params={params} />;
 }
 
 // The site itself: the dashboard for whoever is signed in (or the wallet an
 // agent's link names), else sign-in and onboarding.
-function Home({
-  walletAddress,
-  chainId,
-  pm,
-  params
-}: {
-  walletAddress: string;
-  chainId: number;
-  pm: string;
-  params: URLSearchParams;
-}) {
+function Home({ chainId, pm, params }: { chainId: number; pm: string; params: URLSearchParams }) {
   const session = useSession();
+  const [signingIn, setSigningIn] = useState(false);
   if (session === undefined) {
     return <div className="min-h-[100dvh] bg-background-primary" />;
   }
 
-  const wallet = walletAddress || session?.wallet;
-  if (!wallet) {
+  const home = homeView({ linkWallet: params.get('wallet'), view: params.get('view'), session });
+  if (signingIn || home.kind === 'signin') {
     return <Onboarding />;
   }
 
@@ -96,12 +87,14 @@ function Home({
   // funding widget already popped up, rather than a separate page.
   return (
     <Dashboard
-      walletAddress={wallet}
+      walletAddress={home.wallet}
       chainId={chainId}
       polymarketAddress={ADDRESS.test(pm) ? pm : undefined}
-      initialFundOpen={params.get('view') === 'fund'}
+      initialFundOpen={home.fundOpen}
       fundAmount={parseFundAmount(params.get('amount'))}
       session={session}
+      owned={home.owned}
+      onSignIn={() => setSigningIn(true)}
     />
   );
 }

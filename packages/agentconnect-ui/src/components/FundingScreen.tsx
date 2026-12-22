@@ -6,7 +6,6 @@ import { Button } from '@polygonlabs/design-system';
 
 import { trailsApiKey } from '../config';
 import { useCopy } from '../hooks/useCopy.js';
-import { shortAddr } from '../utils/format.js';
 
 interface FundingScreenProps {
   walletAddress: string;
@@ -129,17 +128,20 @@ export function FundingScreen({ walletAddress, chainId, amount, onSkip }: Fundin
           />
         </div>
 
-        <div className="flex items-center justify-between gap-3 text-sm">
+        <div className="flex flex-col gap-1.5 text-sm">
           <span className="font-medium text-muted">Or send on Polygon to</span>
           <button
             type="button"
             onClick={() => copy('address', walletAddress)}
             aria-label={copied ? 'Address copied' : 'Copy wallet address'}
-            title={walletAddress}
-            className="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-[13px] text-primary transition-colors hover:text-link"
+            className="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-mono text-[13px] text-primary transition-colors hover:text-link"
           >
-            {shortAddr(walletAddress)}
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            <span className="min-w-0 break-all">{walletAddress}</span>
+            {copied ? (
+              <Check className="size-3.5 shrink-0" />
+            ) : (
+              <Copy className="size-3.5 shrink-0" />
+            )}
           </button>
         </div>
 

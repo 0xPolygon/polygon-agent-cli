@@ -20,7 +20,7 @@ import type { AgentContext } from './types.js';
 import { useCopy } from '../hooks/useCopy.js';
 import { useLoad } from '../hooks/useLoad.js';
 import { fetchActivity, fetchHoldings } from '../indexer';
-import { usd } from '../utils/format.js';
+import { shortAddr, usd } from '../utils/format.js';
 import { predictionsTotal } from '../utils/groupPositions.js';
 import { sum } from '../utils/holdings.js';
 import { totalBalance as sumBalance } from '../utils/totalBalance.js';
@@ -44,6 +44,7 @@ import { SettingsTab } from './tabs/SettingsTab.js';
 import { WalletTab } from './tabs/WalletTab.js';
 import { YieldTab } from './tabs/YieldTab.js';
 import { TopBar } from './TopBar.js';
+import { WalletNotice } from './WalletNotice.js';
 
 type OverviewSection = 'tokens' | 'history' | 'agents';
 
@@ -63,7 +64,9 @@ export function Dashboard({
   polymarketAddress,
   initialFundOpen,
   fundAmount,
-  session
+  session,
+  owned,
+  onSignIn
 }: {
   walletAddress: string;
   chainId: number;
@@ -72,6 +75,9 @@ export function Dashboard({
   fundAmount?: string;
   // The owner signed in on this site, if anyone.
   session: Session | null;
+  // Whether that sign-in is for this wallet; if not, it's shown view-only.
+  owned: boolean;
+  onSignIn: () => void;
 }) {
   const [page, setPage] = useState<Page>('overview');
   const [section, setSection] = useState<OverviewSection>('tokens');
@@ -80,7 +86,7 @@ export function Dashboard({
   const [promptGroup, setPromptGroup] = useState<PromptGroup>('wallet');
   const [copied, copy] = useCopy();
   const toast = useToast();
-  const owner = session?.wallet === walletAddress.toLowerCase() ? session : null;
+  const owner = owned ? session : null;
   const [email] = useState(() => owner?.email ?? rememberedEmail(walletAddress));
   const leave = () => void signOut().then(() => window.location.assign('/'));
 
@@ -144,9 +150,10 @@ export function Dashboard({
     const total = priced.reduce((t, [u]) => t + u, 0);
     return total > 0 ? priced.reduce((t, [u, apy]) => t + u * apy, 0) / total : null;
   })();
-  const openAdd = () => setModal({ kind: 'add' });
+  // Only the signed-in owner is given an address to send money to.
+  const openAdd = () => (owner ? setModal({ kind: 'add' }) : onSignIn());
   const openWithdraw = () => setModal({ kind: 'withdraw' });
-  const openReceive = () => setModal({ kind: 'receive' });
+  const openReceive = () => (owner ? setModal({ kind: 'receive' }) : onSignIn());
   const openPrompts = (group: PromptGroup) => {
     setPromptGroup(group);
     setPromptsOpen(true);
@@ -157,7 +164,7 @@ export function Dashboard({
       <TopBar
         profile={
           <ProfileMenu
-            label={email ?? 'Your wallet'}
+            label={email ?? (owner ? 'Your wallet' : shortAddr(walletAddress))}
             balance={holdings.error ? '–' : totalBalance === null ? '…' : usd(totalBalance)}
             onSettings={() => setPage('settings')}
             onSignOut={owner ? leave : undefined}
@@ -168,6 +175,13 @@ export function Dashboard({
         <AppSidebar page={page} onNavigate={setPage} />
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-200 flex-col gap-8 px-4 pb-12 pt-6 md:pt-12 xl:px-0">
+            {!owner && (
+              <WalletNotice
+                address={walletAddress}
+                otherSession={session !== null}
+                onSignIn={onSignIn}
+              />
+            )}
             {page === 'overview' && (
               <div className="flex flex-col gap-10">
                 <OverviewTab
