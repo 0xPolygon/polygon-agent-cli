@@ -15,7 +15,7 @@ export function SignedIn({ walletAddress, dashboardHref, fundingUrl }: SignedInP
         <p className="m-0 text-sm break-all text-muted">Wallet {walletAddress}</p>
         <p className="m-0 text-sm text-muted">
           {fundingUrl
-            ? 'Your terminal session is ready. Your agent wallet is empty.'
+            ? 'Your terminal session is ready. Your agent wallet is empty. Adding funds may ask you to sign in once more.'
             : 'Your terminal session is ready. Taking you to your dashboard.'}
         </p>
       </LoginHeading>

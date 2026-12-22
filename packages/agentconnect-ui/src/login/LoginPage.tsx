@@ -20,9 +20,8 @@ import { MethodChoice } from './MethodChoice.js';
 import { NoSession } from './NoSession.js';
 import { OtpForm } from './OtpForm.js';
 import { isConfirmed, rememberConfirmed } from './requestSummary.js';
-import { getSessionId, isOwnGoogleReturn, isRelayReturn } from './returnUrl.js';
+import { getSessionId, isRelayReturn } from './returnUrl.js';
 import { SignedIn } from './SignedIn.js';
-import { rememberSignedInWallet } from './signedInWallet.js';
 import { SignInFailed } from './SignInFailed.js';
 import { Waiting } from './Waiting.js';
 
@@ -120,16 +119,6 @@ const TERMINAL: MachineState['kind'][] = ['success', 'expired', 'failed'];
 // redirect to Google and recovered from here on the bounce back, since a
 // sessionStorage entry survives that round trip on the same origin.
 const SESSION_STORE_KEY = 'oms_login_session';
-// The session this tab last left for Google with.
-const SENT_TO_GOOGLE_KEY = 'oms_login_google';
-
-function sentToGoogle(): string | null {
-  try {
-    return window.sessionStorage.getItem(SENT_TO_GOOGLE_KEY);
-  } catch {
-    return null;
-  }
-}
 
 export function LoginPage() {
   const relayReturn = isRelayReturn(window.location.search);
@@ -167,8 +156,6 @@ export function LoginPage() {
   const [loaded, setLoaded] = useState(false);
   const redirected = useRef(false);
   const postedRelayCallback = useRef(false);
-  // Whether the sign-in was finished in this tab, not just reported to it.
-  const finishedHere = useRef(false);
 
   // On return from the OMS relay, hand the full callback url back to the CLI
   // over the pairing channel once; the CLI exchanges it for the wallet and
@@ -195,15 +182,7 @@ export function LoginPage() {
     }
     void postAction(session, { type: 'oidc-callback', callbackUrl: window.location.href }).then(
       (ok) => {
-        if (ok) {
-          const { search } = window.location;
-          finishedHere.current = isOwnGoogleReturn({
-            search,
-            session,
-            sentToGoogle: sentToGoogle()
-          });
-          return;
-        }
+        if (ok) return;
         dispatch({
           type: 'status',
           status: {
@@ -214,14 +193,6 @@ export function LoginPage() {
       }
     );
   }, [session, relayReturn, confirmed, dispatch]);
-
-  useEffect(() => {
-    if (!confirmed) return;
-    if (state.kind === 'otp-wait') finishedHere.current = true;
-    if (state.kind === 'success' && finishedHere.current) {
-      rememberSignedInWallet(state.walletAddress);
-    }
-  }, [confirmed, state]);
 
   // Once the session is established the user should land on their dashboard
   // without another click; the success card shows briefly, then we move on.
@@ -252,11 +223,6 @@ export function LoginPage() {
             state.kind === 'google-wait'
           ) {
             redirected.current = true;
-            try {
-              window.sessionStorage.setItem(SENT_TO_GOOGLE_KEY, session);
-            } catch {
-              // Private mode: the dashboard asks for a sign-in instead.
-            }
             window.location.assign(status.url);
             return;
           }

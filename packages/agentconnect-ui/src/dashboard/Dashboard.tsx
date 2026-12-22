@@ -66,7 +66,6 @@ export function Dashboard({
   fundAmount,
   session,
   owned,
-  canFund,
   onSignIn
 }: {
   walletAddress: string;
@@ -76,10 +75,8 @@ export function Dashboard({
   fundAmount?: string;
   // The owner signed in on this site, if anyone.
   session: Session | null;
-  // Whether that sign-in is for this wallet.
+  // Whether that sign-in is for this wallet; if not, it's shown view-only.
   owned: boolean;
-  // Whether the visitor may add money to it; if not, it's shown view-only.
-  canFund: boolean;
   onSignIn: () => void;
 }) {
   const [page, setPage] = useState<Page>('overview');
@@ -153,10 +150,10 @@ export function Dashboard({
     const total = priced.reduce((t, [u]) => t + u, 0);
     return total > 0 ? priced.reduce((t, [u, apy]) => t + u * apy, 0) / total : null;
   })();
-  // Only someone signed in to this wallet is given an address to send money to.
-  const openAdd = () => (canFund ? setModal({ kind: 'add' }) : onSignIn());
+  // Only the signed-in owner is given an address to send money to.
+  const openAdd = () => (owner ? setModal({ kind: 'add' }) : onSignIn());
   const openWithdraw = () => setModal({ kind: 'withdraw' });
-  const openReceive = () => (canFund ? setModal({ kind: 'receive' }) : onSignIn());
+  const openReceive = () => (owner ? setModal({ kind: 'receive' }) : onSignIn());
   const openPrompts = (group: PromptGroup) => {
     setPromptGroup(group);
     setPromptsOpen(true);
@@ -167,7 +164,7 @@ export function Dashboard({
       <TopBar
         profile={
           <ProfileMenu
-            label={email ?? (canFund ? 'Your wallet' : shortAddr(walletAddress))}
+            label={email ?? (owner ? 'Your wallet' : shortAddr(walletAddress))}
             balance={holdings.error ? '–' : totalBalance === null ? '…' : usd(totalBalance)}
             onSettings={() => setPage('settings')}
             onSignOut={owner ? leave : undefined}
@@ -178,7 +175,7 @@ export function Dashboard({
         <AppSidebar page={page} onNavigate={setPage} />
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-200 flex-col gap-8 px-4 pb-12 pt-6 md:pt-12 xl:px-0">
-            {!canFund && (
+            {!owner && (
               <WalletNotice
                 address={walletAddress}
                 otherSession={session !== null}

@@ -4,7 +4,6 @@
 
 import { z } from 'zod/v4';
 
-import { forgetSignedInWallet } from '../login/signedInWallet.js';
 import { rememberEmail } from './account.js';
 import { post } from './api.js';
 
@@ -28,7 +27,6 @@ const SessionSchema = z.looseObject({
 export type Session = z.infer<typeof SessionSchema>;
 
 function signedIn(s: Session): string {
-  forgetSignedInWallet();
   rememberEmail(s.wallet, s.email);
   return s.wallet;
 }
@@ -44,7 +42,6 @@ export async function currentSession(): Promise<Session | null> {
 }
 
 export async function signOut(): Promise<void> {
-  forgetSignedInWallet();
   await fetch('/api/session', { method: 'DELETE' }).catch(() => {});
 }
 
