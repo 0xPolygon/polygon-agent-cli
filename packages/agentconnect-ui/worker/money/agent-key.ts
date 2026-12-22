@@ -712,7 +712,7 @@ export class AgentKey {
   // --- Polymarket -----------------------------------------------------------------
 
   // Trades and x402 payments are signed with keys the allowance's sessions don't
-  // cover, so its end is checked here, again right before each is signed.
+  // cover, so its end is checked here, again right before each goes out.
   // Cancelling, redeeming and withdrawing stay open: they bring money back.
   private async requireOpenAllowance(): Promise<void> {
     const approved = await this.storage.get<Approved>('approved');
