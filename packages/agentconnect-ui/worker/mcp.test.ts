@@ -279,6 +279,21 @@ describe('MCP money tools', () => {
     ]);
   });
 
+  it('saves a Polymarket trade for the owner to approve, whatever the app', async () => {
+    const { ns, asked } = keys({
+      ok: true,
+      value: { actionId: 'a1', title: 'Sell', expiresAt: 'later' }
+    });
+    const r = await call(
+      { ...env(), AGENT_KEYS: ns },
+      'polymarket_sell',
+      { ...OWNER, keyId: 'k1', appName: 'Claude' },
+      { market: 'fed', outcome: 'Yes', shares: 'all' }
+    );
+    expect(r.structuredContent).toMatchObject({ status: 'pending_approval', actionId: 'a1' });
+    expect(asked[0].body).toMatchObject({ op: 'propose', request: { op: 'pm_sell' } });
+  });
+
   it('saves several ChatGPT spends for one approval', async () => {
     const { ns, asked } = keys({
       ok: true,
@@ -352,6 +367,12 @@ describe('MCP malformed messages', () => {
     const { status, body } = await rpc(env(), null);
     expect(status).toBe(400);
     expect(body).toMatchObject({ id: null, error: { code: -32600 } });
+  });
+
+  it('refuses a batch that is too long', async () => {
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+    const { status } = await rpc(env(), Array.from({ length: 11 }, () => ping) as never);
+    expect(status).toBe(400);
   });
 
   it('answers only the bad entry of a batch with an error', async () => {

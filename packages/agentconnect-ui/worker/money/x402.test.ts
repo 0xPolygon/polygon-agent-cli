@@ -55,13 +55,21 @@ describe('checkUrl', () => {
       'http://api.example.com',
       'https://localhost/x',
       'https://10.0.0.1/',
+      'https://8.8.8.8/',
+      'https://0x7f000001/',
+      'https://[::1]/',
+      'https://app.localhost/',
       'nope'
     ]) {
       expect(() => checkUrl(bad, [])).toThrow(MoneyError);
     }
-    expect(() =>
-      checkUrl('https://agents.polygon.technology/mcp', ['agents.polygon.technology'])
-    ).toThrow(MoneyError);
+    // A name that only starts like a private address is a name.
+    expect(checkUrl('https://10.example.com/', []).hostname).toBe('10.example.com');
+    const own = ['own.example'];
+    for (const bad of ['own.example', 'api.own.example', 'own.example.', 'OWN.example']) {
+      expect(() => checkUrl(`https://${bad}/`, own)).toThrow(MoneyError);
+    }
+    expect(checkUrl('https://notown.example/', own).hostname).toBe('notown.example');
   });
 });
 

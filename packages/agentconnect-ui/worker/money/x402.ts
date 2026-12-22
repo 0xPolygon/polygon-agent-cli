@@ -20,7 +20,7 @@ import { chainLabel, findSupportedToken } from './tokens.ts';
 
 // An authorization the service could settle later than this isn't signed.
 export const MAX_AUTHORIZATION_SECONDS = 15 * 60;
-const PAID_REQUEST_TIMEOUT_MS = 120_000;
+const REQUEST_TIMEOUT_MS = 120_000;
 const FUNDS_WAIT_MS = 60_000;
 const SETTLE_SLACK_MS = 4_000;
 // The body the agent gets back, at most.
@@ -138,8 +138,8 @@ export function priceUsd(r: Pick<Requirement, 'network' | 'asset' | 'amount'>): 
   return Number(formatUnits(BigInt(r.amount), token.decimals));
 }
 
-/** The services an agent may pay: public https sites, never this one. */
-export function checkUrl(url: string, ownHosts: readonly string[]): URL {
+/** The services an agent may pay: public https sites by name, never our own. */
+export function checkUrl(url: string, ownDomains: readonly string[]): URL {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -149,9 +149,15 @@ export function checkUrl(url: string, ownHosts: readonly string[]): URL {
   if (parsed.protocol !== 'https:') {
     throw new MoneyError({ code: 'invalid_input', message: 'Only https services can be paid.' });
   }
+  // A trailing dot names the same host. The URL parser writes every IPv4 form as
+  // four decimal numbers, and IPv6 in brackets.
+  const host = parsed.hostname.replace(/\.$/, '');
+  const within = (domain: string) => host === domain || host.endsWith(`.${domain}`);
   if (
-    ownHosts.includes(parsed.hostname) ||
-    /^(localhost|127\.|10\.|192\.168\.|\[)/.test(parsed.hostname)
+    ownDomains.some(within) ||
+    within('localhost') ||
+    host.startsWith('[') ||
+    /^\d+(\.\d+){3}$/.test(host)
   ) {
     throw new MoneyError({ code: 'invalid_input', message: "That address can't be paid." });
   }
@@ -184,9 +190,9 @@ function signerBalanceViem(p: { chainId: number; asset: Address; signer: Address
 export async function payAndFetch(
   params: PayParams,
   deps: X402Deps,
-  ownHosts: readonly string[]
+  ownDomains: readonly string[]
 ): Promise<Record<string, unknown>> {
-  const url = checkUrl(params.url, ownHosts).toString();
+  const url = checkUrl(params.url, ownDomains).toString();
   if (!Number.isFinite(params.maxUsd) || params.maxUsd <= 0) {
     throw new MoneyError({
       code: 'invalid_input',
@@ -201,7 +207,15 @@ export async function payAndFetch(
   }
   const init = { method, headers, body: params.body || undefined, redirect: 'manual' as const };
 
-  const probe = await doFetch(url, init);
+  const probe = await doFetch(url, {
+    ...init,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  }).catch((error: unknown) => {
+    throw new MoneyError({
+      code: 'upstream_unavailable',
+      message: `The service didn't answer (${error instanceof Error ? error.message : String(error)}). Nothing was paid.`
+    });
+  });
   if (probe.status >= 300 && probe.status < 400) {
     throw new MoneyError({
       code: 'upstream_error',
@@ -355,7 +369,7 @@ export async function payAndFetch(
       method,
       headers,
       body: params.body || undefined,
-      signal: AbortSignal.timeout(PAID_REQUEST_TIMEOUT_MS)
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
   } catch (error) {
     throw new MoneyError({

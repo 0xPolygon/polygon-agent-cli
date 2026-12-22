@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Ban, Eye, Send } from 'lucide-react';
+import { ArrowLeftRight, Ban, Eye, Send, TrendingUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { z } from 'zod/v4';
 
@@ -82,7 +82,8 @@ function spendingPermissions(params: {
         ? `Send and pay ${upTo}, once you approve each payment`
         : `Send and pay ${upTo}, without asking you each time`
     },
-    { icon: ArrowLeftRight, text: 'Swap and bridge tokens within that limit' }
+    { icon: ArrowLeftRight, text: 'Swap and bridge tokens within that limit' },
+    { icon: TrendingUp, text: 'Trade on Polymarket, once you approve each trade' }
   ];
 }
 

@@ -244,14 +244,14 @@ export const SPEND_OPS: ReadonlySet<string> = new Set([
   'pm_sell'
 ]);
 
+// Money on Polymarket is outside the allowance, so no app trades it without
+// the owner's approval.
+export const ALWAYS_APPROVED_OPS: ReadonlySet<string> = new Set(['pm_buy', 'pm_sell']);
+
 export type OwnerRegion = { country: string | null; region: string | null };
 
-// This site's own hosts: never paid as a service.
-const OWN_HOSTS = [
-  'agents.polygon.technology',
-  'agentconnect.polygon.technology',
-  'agentconnect.staging.polygon.technology'
-];
+// Our own sites, subdomains included: never paid as a service.
+const OWN_DOMAINS = ['polygon.technology'];
 
 export type KeyResponse =
   | { ok: true; value: unknown }
@@ -271,6 +271,8 @@ const unhex = (s: string) => Uint8Array.from(s.match(/../g)!.map((b) => parseInt
 export class AgentKey {
   private readonly storage: KeyStorage;
   private queue: Promise<unknown> = Promise.resolve();
+  // Requests in the queue, the one running included.
+  private queued = 0;
   private sealingKey?: Promise<CryptoKey>;
   // Swapped in tests.
   now = () => new Date();
@@ -304,7 +306,8 @@ export class AgentKey {
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn);
+    this.queued += 1;
+    const run = this.queue.then(fn).finally(() => (this.queued -= 1));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -373,8 +376,35 @@ export class AgentKey {
     if (typeof body === 'object' && body !== null && 'op' in body && body.op === 'action') {
       return Response.json(await this.handle(body));
     }
+    if (typeof body === 'object' && body !== null && 'op' in body && body.op === 'revoke') {
+      return Response.json(await this.revokeFirst(body));
+    }
     // One request at a time, start to finish.
     return Response.json(await this.enqueue(() => this.handle(body)));
+  }
+
+  // Disconnecting doesn't wait behind a spend that may take minutes: the key is
+  // revoked at once. The queued revoke still follows, when nothing else uses the
+  // key: it confirms (this one can lose a nonce race) and then clears the records.
+  private async revokeFirst(body: object): Promise<KeyResponse> {
+    const early = this.queued > 0 && (await this.revokeEarly(body));
+    const confirmed = this.enqueue(() => this.handle(body));
+    return early ? { ok: true, value: { revoked: true } } : confirmed;
+  }
+
+  private async revokeEarly(body: object): Promise<boolean> {
+    try {
+      const record = await this.storage.get<KeyRecord>('record');
+      const wallet = 'wallet' in body && typeof body.wallet === 'string' ? body.wallet : '';
+      if (!record || record.wallet !== wallet.toLowerCase()) return false;
+      await this.storage.put('revoked', true);
+      const key = await this.privateKey();
+      if (!key) return false;
+      await this.client(key).revokeCredential({ credentialId: record.credentialId });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async handle(raw: unknown): Promise<KeyResponse> {
@@ -409,6 +439,7 @@ export class AgentKey {
     if (req.op === 'register') return this.register(req);
     const record = await this.storage.get<KeyRecord>('record');
     if (!record || record.wallet !== req.wallet.toLowerCase()) throw NOT_CONNECTED();
+    if (req.op !== 'revoke' && (await this.storage.get('revoked'))) throw NOT_CONNECTED();
     switch (req.op) {
       case 'approve':
         return this.approve(record, req.plan, req.approved);
@@ -438,7 +469,7 @@ export class AgentKey {
         );
       case 'pay_service': {
         const { op: _op, wallet: _wallet, ...params } = req;
-        return payAndFetch(params, await this.x402Deps(record), OWN_HOSTS);
+        return payAndFetch(params, await this.x402Deps(record), OWN_DOMAINS);
       }
       case 'earn_vaults': {
         const deps = this.earnDeps();
@@ -479,12 +510,14 @@ export class AgentKey {
         );
       }
       case 'pm_account':
-      case 'pm_deposit':
-      case 'pm_buy':
-      case 'pm_sell':
       case 'pm_cancel':
       case 'pm_redeem':
       case 'pm_withdraw':
+        return this.withPmLease(record, () => this.polymarket(record, req));
+      case 'pm_deposit':
+      case 'pm_buy':
+      case 'pm_sell':
+        await this.requireOpenAllowance();
         return this.withPmLease(record, () => this.polymarket(record, req));
       case 'pm_markets':
         return pmMarkets({ query: req.query }, await this.pmDeps(record, undefined));
@@ -585,6 +618,7 @@ export class AgentKey {
   ): Promise<{ title: string; details: { label: string; value: string }[] }> {
     let title: string;
     let details: { label: string; value: string }[];
+    if (request.op.startsWith('pm_')) await this.requireOpenAllowance();
     if (request.op === 'send') {
       const { chainId, token, to, amount } = this.resolveSend(record, request);
       await checkTransfer({ chainId, token: token.address, amount, deps: await this.deps(record) });
@@ -665,6 +699,20 @@ export class AgentKey {
   }
 
   // --- Polymarket -----------------------------------------------------------------
+
+  // Trading isn't checked against the allowance's sessions, so its end is checked
+  // here. Cancelling, redeeming and withdrawing stay open: they bring money back.
+  private async requireOpenAllowance(): Promise<void> {
+    const approved = await this.storage.get<Approved>('approved');
+    if (!approved) throw NOT_CONNECTED();
+    if (Date.parse(approved.plan.expiresAt) <= this.now().getTime()) {
+      throw new MoneyError({
+        code: 'session_expired',
+        message: "This connection's allowance has ended.",
+        hint: 'Ask the owner to connect again from this app.'
+      });
+    }
+  }
 
   private async polymarket(
     record: KeyRecord,
@@ -958,6 +1006,7 @@ export class AgentKey {
   }
 
   private async revoke(record: KeyRecord): Promise<{ revoked: boolean }> {
+    await this.storage.put('revoked', true);
     const key = await this.privateKey();
     let revoked = Date.parse(record.expiresAt) <= this.now().getTime();
     if (key && !revoked) {
@@ -995,7 +1044,8 @@ export class AgentKey {
       store: {
         approved: async () => {
           const approved = await storage.get<Approved>('approved');
-          return approved
+          // A spend already running stops before its next transfer.
+          return approved && !(await storage.get('revoked'))
             ? { plan: planFromJson(approved.plan), approvedAt: approved.approvedAt }
             : null;
         },
