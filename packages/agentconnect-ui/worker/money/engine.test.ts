@@ -80,6 +80,18 @@ describe('transfer', () => {
     expect(await code(send(fake, 1n))).toBe('not_connected');
   });
 
+  it('sends nothing when disconnected while preparing', async () => {
+    const fake = fakeEngine();
+    const prepare = fake.deps.client.prepareTransaction.bind(fake.deps.client);
+    fake.deps.client.prepareTransaction = async (params) => {
+      fake.unapprove();
+      return prepare(params);
+    };
+    expect(await code(send(fake, 1_000_000n))).toBe('not_connected');
+    expect(fake.calls.execute).toBe(0);
+    expect([...fake.transfers.values()][0]).toMatchObject({ state: 'failed', neverSent: true });
+  });
+
   it("records a transfer OMS won't sponsor as never sent", async () => {
     const fake = fakeEngine({ sponsored: false });
     expect(await code(send(fake, 1_000_000n))).toBe('not_sponsored');

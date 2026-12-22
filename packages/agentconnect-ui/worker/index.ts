@@ -386,7 +386,8 @@ export async function handleAgentsApi(req: Request, env: Env, path: string): Pro
       // Its key goes too: revoked on OMS, so nothing it approved can be spent.
       const keyId = await grantKeyId(env.OAUTH_PROVIDER, owner.wallet, grantId);
       // It goes first: if it can't be reached, the app stays listed to try again.
-      if (keyId && env.AGENT_KEYS) {
+      if (keyId) {
+        if (!env.AGENT_KEYS) throw new Error('AGENT_KEYS is not bound');
         const res = await agentKey(env.AGENT_KEYS, keyId)({ op: 'revoke', wallet: owner.wallet });
         // Not connected: an earlier try already removed it.
         if (!res.ok && res.error.code !== 'not_connected') {

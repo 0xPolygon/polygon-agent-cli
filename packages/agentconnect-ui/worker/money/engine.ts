@@ -368,6 +368,13 @@ export interface TransferCheck {
   spentUsd: number;
 }
 
+const notConnected = () =>
+  new MoneyError({
+    code: 'not_connected',
+    message: "This connection has no approved allowance, so it can't spend.",
+    hint: 'Ask the owner to connect again from this app.'
+  });
+
 /** The checks before a transfer, also used to preview one. */
 export async function checkTransfer(params: {
   chainId: number;
@@ -377,13 +384,7 @@ export async function checkTransfer(params: {
 }): Promise<TransferCheck> {
   const { deps } = params;
   const approved = await deps.store.approved();
-  if (!approved) {
-    throw new MoneyError({
-      code: 'not_connected',
-      message: "This connection has no approved allowance, so it can't spend.",
-      hint: 'Ask the owner to connect again from this app.'
-    });
-  }
+  if (!approved) throw notConnected();
   const sessions = await getSessions({ deps, chainId: params.chainId });
   const found = sessionForToken({ sessions, chainId: params.chainId, token: params.token });
   const planGrant = approved.plan.chains
@@ -592,7 +593,16 @@ export async function transfer(params: {
     }
   });
 
-  // Preparing can take a while: re-check the deadline right before executing.
+  // Preparing can take a while: re-check the connection and the deadline right
+  // before executing.
+  if (!(await deps.store.approved())) {
+    await update({
+      record,
+      deps,
+      patch: { state: 'failed', neverSent: true, error: 'disconnected before executing' }
+    });
+    throw notConnected();
+  }
   if (expired()) {
     await update({
       record,

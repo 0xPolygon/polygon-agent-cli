@@ -412,7 +412,7 @@ describe('connecting an agent (consent)', () => {
   });
 
   describe('disconnecting an app that has a key', () => {
-    const disconnect = async (keys: DurableObjectNamespace) => {
+    const disconnect = async (keys?: DurableObjectNamespace) => {
       const { e, revoked } = setup();
       e.AGENT_KEYS = keys;
       const provider = e.OAUTH_PROVIDER as unknown as {
@@ -445,6 +445,7 @@ describe('connecting an agent (consent)', () => {
     it('keeps the app listed when its key could not be revoked', async () => {
       const failed = { ok: false, error: { code: 'upstream_error', error: 'down' } };
       expect(await disconnect(agentKeys(failed).ns)).toEqual({ status: 500, revoked: [] });
+      expect(await disconnect(undefined)).toEqual({ status: 500, revoked: [] });
     });
 
     it('finishes a disconnect whose key is already gone', async () => {
