@@ -18,8 +18,8 @@ export function WalletNotice({ address, otherSession, onSignIn }: WalletNoticePr
         {otherSession
           ? "This isn't the wallet you're signed in to. Viewing "
           : "You're not signed in. Viewing "}
-        <span className="font-mono text-[13px] break-all">{address}</span>. Sign in to this wallet
-        to add money.
+        <span className="font-mono text-[13px] break-all">{address}</span>. To add money, sign in
+        the same way you did for this wallet: Google or an email code.
       </span>
       <Button type="button" size="sm" onClick={onSignIn} className="shrink-0 justify-center">
         Sign in

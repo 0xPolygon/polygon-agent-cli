@@ -63,9 +63,11 @@ export async function startGoogle(): Promise<void> {
     z.looseObject({ c: z.string(), url: z.string() })
   );
   sessionStorage.setItem(WEB_SIGNIN_KEY, c);
-  if (window.location.pathname === '/') {
-    sessionStorage.setItem(RETURN_KEY, window.location.search);
-  }
+  // Always set, so an abandoned sign-in's link can't open after this one.
+  sessionStorage.setItem(
+    RETURN_KEY,
+    window.location.pathname === '/' ? window.location.search : ''
+  );
   window.location.assign(url);
 }
 

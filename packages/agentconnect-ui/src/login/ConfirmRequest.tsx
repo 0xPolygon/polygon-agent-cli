@@ -15,19 +15,19 @@ interface ConfirmRequestProps {
 export function ConfirmRequest({ context, onContinue, onCancel }: ConfirmRequestProps) {
   return (
     <div className="flex flex-col gap-8">
-      <LoginHeading title="Did you start this sign-in?">
+      <LoginHeading title="Did you ask for this sign-in?">
         <p className="m-0 text-sm text-muted">
-          Signing in gives the agent that made this link access to your wallet. It asks{' '}
-          {requestSummary(context)}.
+          Continue only if you just started it from your terminal or your agent.{' '}
+          {requestSummary(context)}
         </p>
         <p className="m-0 text-sm font-bold text-primary">
-          If someone else sent you this link, don&apos;t continue. They would get the access, not
-          you.
+          If someone sent you this link, cancel. Signing in would give their agent access to your
+          wallet.
         </p>
       </LoginHeading>
       <div className="flex flex-col gap-3">
         <Button type="button" size="lg" onClick={onContinue} className="w-full justify-center">
-          Yes, I started it
+          Yes, I asked for it
         </Button>
         <Button
           type="button"

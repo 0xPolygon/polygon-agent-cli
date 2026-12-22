@@ -22,6 +22,7 @@ import { OtpForm } from './OtpForm.js';
 import { isConfirmed, rememberConfirmed } from './requestSummary.js';
 import { getSessionId, isRelayReturn } from './returnUrl.js';
 import { SignedIn } from './SignedIn.js';
+import { rememberSignedInWallet } from './signedInWallet.js';
 import { SignInFailed } from './SignInFailed.js';
 import { Waiting } from './Waiting.js';
 
@@ -156,6 +157,8 @@ export function LoginPage() {
   const [loaded, setLoaded] = useState(false);
   const redirected = useRef(false);
   const postedRelayCallback = useRef(false);
+  // Whether the sign-in was finished in this tab, not just reported to it.
+  const finishedHere = useRef(false);
 
   // On return from the OMS relay, hand the full callback url back to the CLI
   // over the pairing channel once; the CLI exchanges it for the wallet and
@@ -194,16 +197,26 @@ export function LoginPage() {
     );
   }, [session, relayReturn, confirmed, dispatch]);
 
+  useEffect(() => {
+    if (!confirmed) return;
+    if (state.kind === 'otp-wait' || (relayReturn && state.kind === 'auth-pending')) {
+      finishedHere.current = true;
+    }
+    if (state.kind === 'success' && finishedHere.current) {
+      rememberSignedInWallet(state.walletAddress);
+    }
+  }, [confirmed, relayReturn, state]);
+
   // Once the session is established the user should land on their dashboard
   // without another click; the success card shows briefly, then we move on.
   useEffect(() => {
-    if (state.kind !== 'success') return;
+    if (!confirmed || state.kind !== 'success') return;
     // With a funding link to offer, stay put so it can be used.
     if (state.funding) return;
     const target = dashboardUrl(state.walletAddress);
     const timer = setTimeout(() => window.location.assign(target), 1800);
     return () => clearTimeout(timer);
-  }, [state]);
+  }, [confirmed, state]);
 
   // Poll the relay for CLI-published status; redirect once when the auth url
   // arrives (a side effect the reducer deliberately does not model).
@@ -238,6 +251,15 @@ export function LoginPage() {
     return (
       <LoginShell>
         <NoSession />
+      </LoginShell>
+    );
+  }
+
+  // Finished before anyone here agreed to it: offer nothing of what it reports.
+  if (!confirmed && state.kind === 'success') {
+    return (
+      <LoginShell>
+        <LinkExpired used />
       </LoginShell>
     );
   }

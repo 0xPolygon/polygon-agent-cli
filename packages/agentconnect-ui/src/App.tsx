@@ -11,6 +11,7 @@ import { currentSession, isWebSigninReturn } from './dashboard/signin.js';
 import { homeView } from './homeView.js';
 import { LoginPage } from './login/LoginPage.js';
 import { isRelayReturn } from './login/returnUrl.js';
+import { signedInWallet } from './login/signedInWallet.js';
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
@@ -78,7 +79,12 @@ function Home({ chainId, pm, params }: { chainId: number; pm: string; params: UR
     return <div className="min-h-[100dvh] bg-background-primary" />;
   }
 
-  const home = homeView({ linkWallet: params.get('wallet'), view: params.get('view'), session });
+  const home = homeView({
+    linkWallet: params.get('wallet'),
+    view: params.get('view'),
+    session,
+    tabWallet: signedInWallet()
+  });
   if (signingIn || home.kind === 'signin') {
     return <Onboarding />;
   }
@@ -94,6 +100,7 @@ function Home({ chainId, pm, params }: { chainId: number; pm: string; params: UR
       fundAmount={parseFundAmount(params.get('amount'))}
       session={session}
       owned={home.owned}
+      canFund={home.canFund}
       onSignIn={() => setSigningIn(true)}
     />
   );
