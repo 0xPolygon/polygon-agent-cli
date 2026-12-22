@@ -2,19 +2,35 @@ import { describe, expect, it } from 'vitest';
 
 import { policyOf, profileForClient, PROFILES } from './profiles.ts';
 
+const LOCAL = ['http://localhost:9999/callback'];
+
 describe('client profiles', () => {
   it('maps a configured client id to its profile', () => {
-    expect(profileForClient('{"cli_muse":"muse"}', 'cli_muse')).toBe('muse');
+    expect(profileForClient('{"cli_muse":"muse"}', 'cli_muse', LOCAL)).toBe('muse');
   });
 
-  it('treats every other client as standard', () => {
-    expect(profileForClient('{"cli_muse":"muse"}', 'cli_other')).toBe('standard');
-    expect(profileForClient(undefined, 'cli_muse')).toBe('standard');
+  it('treats an app on this machine as standard', () => {
+    expect(profileForClient('{"cli_muse":"muse"}', 'cli_other', LOCAL)).toBe('standard');
+    expect(profileForClient(undefined, 'cli_1', ['cursor://anysphere.cursor/callback'])).toBe(
+      'standard'
+    );
+  });
+
+  it('has the owner approve each spend of a hosted app it does not know', () => {
+    const at = (uri: string) => profileForClient(undefined, 'cli_1', [uri]);
+    expect(at('https://claude.ai/api/mcp/auth_callback')).toBe('standard');
+    expect(at('https://app.example/callback')).toBe('unknown');
+    // Only the real host, over https, counts as known.
+    expect(at('https://claude.ai.example/cb')).toBe('unknown');
+    expect(at('https://claude.ai:8443/cb')).toBe('unknown');
+    expect(at('http://claude.ai/cb')).toBe('unknown');
+    expect(at('not a url')).toBe('unknown');
+    expect(PROFILES.unknown).toMatchObject({ movesMoney: true, ownerApproves: true });
   });
 
   it('ignores unknown profiles and bad config', () => {
-    expect(profileForClient('{"cli_1":"admin"}', 'cli_1')).toBe('standard');
-    expect(profileForClient('not json', 'cli_1')).toBe('standard');
+    expect(profileForClient('{"cli_1":"admin"}', 'cli_1', LOCAL)).toBe('standard');
+    expect(profileForClient('not json', 'cli_1', LOCAL)).toBe('standard');
   });
 
   it('gives a client that returns to ChatGPT the OpenAI profile', () => {
@@ -28,9 +44,9 @@ describe('client profiles', () => {
     );
     // Only the real host counts.
     expect(profileForClient(undefined, 'cli_1', ['https://chatgpt.com.evil.test/cb'])).toBe(
-      'standard'
+      'unknown'
     );
-    expect(profileForClient(undefined, 'cli_1', ['http://chatgpt.com/cb'])).toBe('standard');
+    expect(profileForClient(undefined, 'cli_1', ['http://chatgpt.com/cb'])).toBe('unknown');
   });
 
   it('lets configuration name a ChatGPT client explicitly', () => {

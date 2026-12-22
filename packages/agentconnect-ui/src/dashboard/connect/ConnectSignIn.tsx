@@ -1,12 +1,15 @@
 import type { FormEvent } from 'react';
 
 import { LoginHeading } from '../../login/LoginHeading.js';
+import { AppDestination } from './AppDestination.js';
 import { ConnectCodeForm } from './ConnectCodeForm.js';
 import { ConnectEmailForm } from './ConnectEmailForm.js';
 import { ConnectGoogleButton } from './ConnectGoogleButton.js';
 
 interface ConnectSignInProps {
   midName: string;
+  // Null when the link couldn't be loaded.
+  app: { redirectHost: string | null } | null;
   asksToSpend: boolean;
   sent: boolean;
   email: string;
@@ -21,6 +24,7 @@ interface ConnectSignInProps {
 
 export function ConnectSignIn({
   midName,
+  app,
   asksToSpend,
   sent,
   email,
@@ -40,6 +44,7 @@ export function ConnectSignIn({
             ? 'Sign in, then choose how much it can spend.'
             : 'Sign in, then choose what it can do.'}
         </p>
+        {app && <AppDestination host={app.redirectHost} />}
       </LoginHeading>
       {!sent ? (
         <ConnectEmailForm email={email} busy={busy} setEmail={setEmail} onSubmit={onEmailSubmit} />

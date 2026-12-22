@@ -1,18 +1,20 @@
 // What each MCP client may do. A connection gets its profile when the owner
 // allows it, from the OAuth client it came from, and keeps it for its life.
 //
-// `standard` is every client we haven't set up: everything the agent wallet
-// does, within the allowance the owner approves when connecting. ChatGPT
-// (`openai`) gets the same tools, but its apps may not move money themselves:
-// each spend, Polymarket included, waits for the owner to approve it on this
-// site (money/actions.ts).
-// Muse spends within the allowance like a standard client. ChatGPT is recognised by its redirect
-// URI (it registers a new client per install); others are mapped by client id
-// in MCP_CLIENT_PROFILES.
+// `standard` is an app on the owner's own machine, or a hosted one we know:
+// everything the agent wallet does, within the allowance the owner approves
+// when connecting. ChatGPT (`openai`) gets the same tools, but its apps may not
+// move money themselves: each spend, Polymarket included, waits for the owner to
+// approve it on this site (money/actions.ts). So does each spend of a hosted app
+// we don't know (`unknown`), since it can call itself anything.
+// Muse spends within the allowance like a standard client. Apps are recognised
+// by redirect URI (they register a new client per install), or mapped by client
+// id in MCP_CLIENT_PROFILES.
 
 import { logError } from './log.ts';
+import { isLocalAgent, redirectHost } from './redirects.ts';
 
-export type Profile = 'standard' | 'openai' | 'muse';
+export type Profile = 'standard' | 'openai' | 'muse' | 'unknown';
 
 export interface ProfilePolicy {
   // Tools the client sees and may call. An allowlist: a new tool reaches a
@@ -56,13 +58,22 @@ export const PROFILES: Record<Profile, ProfilePolicy> = {
     movesMoney: true,
     ownerApproves: true
   },
-  muse: { tools: [...READ, ...MONEY], movesMoney: true, ownerApproves: false }
+  muse: { tools: [...READ, ...MONEY], movesMoney: true, ownerApproves: false },
+  unknown: { tools: [...READ, ...MONEY, ...BUNDLE], movesMoney: true, ownerApproves: true }
 };
 
 const isProfile = (v: unknown): v is Profile => typeof v === 'string' && Object.hasOwn(PROFILES, v);
 
 // Where ChatGPT sends its users back after connecting an app.
 const OPENAI_REDIRECT_HOSTS = new Set(['chatgpt.com', 'chat.openai.com', 'platform.openai.com']);
+
+// Hosted apps that spend within the allowance without asking each time.
+const KNOWN_REDIRECT_HOSTS = new Set(['claude.ai', 'claude.com']);
+
+function isKnownRedirect(uri: string): boolean {
+  if (isLocalAgent(uri)) return true;
+  return uri.startsWith('https://') && KNOWN_REDIRECT_HOSTS.has(redirectHost(uri) ?? '');
+}
 
 function isOpenAiRedirect(uri: string): boolean {
   try {
@@ -77,13 +88,14 @@ function isOpenAiRedirect(uri: string): boolean {
  * The profile for an OAuth client: MCP_CLIENT_PROFILES first (JSON, client id
  * to profile), keyed by client id, never by the name a client registers with,
  * since anyone can register under any name. Then the redirect URIs: a client
- * that returns to ChatGPT gets ChatGPT's rules. A redirect URI only narrows
- * what a client gets, so claiming one gains nothing.
+ * that returns to ChatGPT gets ChatGPT's rules, and one that returns to a site
+ * we don't know has each spend approved. Claiming a known site gains nothing:
+ * the sign-in goes there, not to whoever claimed it.
  */
 export function profileForClient(
   config: string | undefined,
   clientId: string,
-  redirectUris: readonly string[] = []
+  redirectUris: readonly string[]
 ): Profile {
   if (config) {
     try {
@@ -95,7 +107,7 @@ export function profileForClient(
     }
   }
   if (redirectUris.some(isOpenAiRedirect)) return 'openai';
-  return 'standard';
+  return redirectUris.every(isKnownRedirect) ? 'standard' : 'unknown';
 }
 
 /**

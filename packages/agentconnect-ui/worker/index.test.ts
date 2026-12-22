@@ -7,13 +7,13 @@ import worker, {
   handleActionsApi,
   handleAgentsApi,
   handleConnectApi,
-  isLocalAgent,
   limitRegistration,
   openaiChallenge,
   handleSessionApi
 } from './index.ts';
 import { issueSession, SESSION_COOKIE } from './owner-session.ts';
 import { OwnerSignIn } from './owner-signin.ts';
+import { isLocalAgent } from './redirects.ts';
 import { SealedKv } from './store.ts';
 import { SECRET, WALLET } from './test-helpers.ts';
 
@@ -219,7 +219,13 @@ describe('connecting an agent (consent)', () => {
     const { e, signIn } = setup();
     const c = await signIn.create({ authRequest: authRequest as never, clientName: 'Claude Code' });
     const res = await call(e, 'GET', `/api/connect?c=${c}`);
-    expect(await res.json()).toEqual({ clientName: 'Claude Code', signedIn: false });
+    expect(await res.json()).toEqual({
+      clientName: 'Claude Code',
+      signedIn: false,
+      localAgent: true,
+      redirectHost: null,
+      asksEachTime: false
+    });
   });
 
   it('refuses to allow before sign-in', async () => {
@@ -238,7 +244,9 @@ describe('connecting an agent (consent)', () => {
       clientName: 'Claude Code',
       signedIn: true,
       email: 'owner@example.com',
-      localAgent: true
+      localAgent: true,
+      redirectHost: null,
+      asksEachTime: false
     });
     const allow = await call(e, 'POST', '/api/connect/decide', {
       cookie: await cookie(),
@@ -275,6 +283,17 @@ describe('connecting an agent (consent)', () => {
     });
     expect(mine.status).toBe(200);
     expect(completed).toHaveLength(1);
+  });
+
+  it('shows who signed in only to the browser that did', async () => {
+    const { e, signIn } = setup();
+    const c = await signIn.create({ authRequest: authRequest as never, clientName: 'Claude Code' });
+    await signIn.markSignedIn(c, { wallet: WALLET, email: 'owner@example.com' });
+    const bare = (await (await call(e, 'GET', `/api/connect?c=${c}`)).json()) as object;
+    expect(bare).toMatchObject({ signedIn: false });
+    expect(bare).not.toHaveProperty('email');
+    const mine = await call(e, 'GET', `/api/connect?c=${c}`, { cookie: await cookie() });
+    expect(await mine.json()).toMatchObject({ signedIn: true, email: 'owner@example.com' });
   });
 
   it('gives a client mapped to a profile that profile, for the life of the connection', async () => {
@@ -329,7 +348,10 @@ describe('connecting an agent (consent)', () => {
     expect(await res.json()).toEqual({
       clientName: 'Claude Code',
       signedIn: false,
-      spending: true
+      spending: true,
+      localAgent: true,
+      redirectHost: null,
+      asksEachTime: false
     });
   });
 
@@ -357,7 +379,14 @@ describe('connecting an agent (consent)', () => {
     };
     const c = await signIn.create({ authRequest: chatgpt as never, clientName: 'ChatGPT' });
     const res = await call(e, 'GET', `/api/connect?c=${c}`, { cookie: await cookie() });
-    expect(await res.json()).toEqual({ clientName: 'ChatGPT', signedIn: false, spending: true });
+    expect(await res.json()).toEqual({
+      clientName: 'ChatGPT',
+      signedIn: false,
+      spending: true,
+      localAgent: false,
+      redirectHost: 'chatgpt.com',
+      asksEachTime: true
+    });
   });
 
   it('asks the owner for a spending limit for Muse, like any client that moves money', async () => {

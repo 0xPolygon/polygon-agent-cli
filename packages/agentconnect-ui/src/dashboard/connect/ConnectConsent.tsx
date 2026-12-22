@@ -3,6 +3,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Button } from '@polygonlabs/design-system';
 
 import { LoginHeading } from '../../login/LoginHeading.js';
+import { AppDestination } from './AppDestination.js';
 import { PermissionList } from './PermissionList.js';
 import { SpendingLimit } from './SpendingLimit.js';
 
@@ -10,6 +11,7 @@ interface ConnectConsentProps {
   name: string;
   midName: string;
   email: string | null;
+  host: string | null;
   permissions: { icon: LucideIcon; text: string }[];
   spending?: { minUsd: number; maxUsd: number; maxDays: number };
   allowanceUsd: number;
@@ -25,6 +27,7 @@ export function ConnectConsent({
   name,
   midName,
   email,
+  host,
   permissions,
   spending,
   allowanceUsd,
@@ -39,6 +42,7 @@ export function ConnectConsent({
     <>
       <LoginHeading title={`Allow ${midName} to use your wallet?`}>
         {email && <p className="m-0 text-sm text-muted">Signed in as {email}</p>}
+        <AppDestination host={host} />
       </LoginHeading>
       <PermissionList permissions={permissions} />
       {spending && (

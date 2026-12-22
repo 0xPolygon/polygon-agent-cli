@@ -35,10 +35,18 @@ const EmailSchema = z
   .nullish()
   .transform((e) => e ?? null);
 
-const ConsentSchema = z.looseObject({
-  email: EmailSchema,
+const AppSchema = z.looseObject({
   // The agent runs on this machine; once allowed, the dashboard opens in front.
   localAgent: z.boolean().default(false),
+  // Otherwise, the website its sign-in goes to.
+  redirectHost: z.string().nullable().default(null),
+  // Each spend waits for the owner's approval.
+  asksEachTime: z.boolean().default(false)
+});
+type App = z.infer<typeof AppSchema>;
+
+const ConsentSchema = AppSchema.extend({
+  email: EmailSchema,
   // Set when the agent may move money: the allowance the owner approves.
   spending: SpendingSchema.optional()
 });
@@ -46,25 +54,34 @@ type Consent = z.infer<typeof ConsentSchema>;
 
 // The connect link's own state. `spending: true` is an older worker's way of
 // saying the agent asks to spend.
-const ConnectInfoSchema = z.looseObject({
+const ConnectInfoSchema = AppSchema.extend({
   clientName: z.string().optional(),
   signedIn: z.boolean().optional(),
   email: EmailSchema,
-  localAgent: z.boolean().default(false),
   spending: z.union([SpendingSchema, z.literal(true)]).optional()
 });
 
-// What the agent gets, in the owner's words.
-const READ_ONLY = [
-  { icon: Eye, text: 'See your balance and what you hold' },
-  { icon: Ban, text: "It can't send or withdraw your money" }
-];
+const SEES = { icon: Eye, text: 'See your email address, balance and what you hold' };
 
-function spendingPermissions(allowanceUsd: number, days: number) {
+// What the agent gets, in the owner's words.
+const READ_ONLY = [SEES, { icon: Ban, text: "It can't send or withdraw your money" }];
+
+function spendingPermissions(params: {
+  allowanceUsd: number;
+  days: number;
+  asksEachTime: boolean;
+}) {
+  const { allowanceUsd, days, asksEachTime } = params;
   const period = days === 1 ? 'a day' : `${days} days`;
+  const upTo = `up to ${usd(allowanceUsd)} over ${period}`;
   return [
-    { icon: Eye, text: 'See your balance and what you hold' },
-    { icon: Send, text: `Send and pay up to ${usd(allowanceUsd)} over ${period}` },
+    SEES,
+    {
+      icon: Send,
+      text: asksEachTime
+        ? `Send and pay ${upTo}, once you approve each payment`
+        : `Send and pay ${upTo}, without asking you each time`
+    },
     { icon: ArrowLeftRight, text: 'Swap and bridge tokens within that limit' }
   ];
 }
@@ -80,6 +97,7 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
     }
   });
   const [client, setClient] = useState<string | null>(null);
+  const [app, setApp] = useState<App | null>(null);
   const [consent, setConsent] = useState<Consent | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [email, setEmail] = useState('');
@@ -130,11 +148,14 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
         if (!r.ok) throw new Error(errorMessage(raw) ?? 'Something went wrong. Try again.');
         const d = parseBody(ConnectInfoSchema, raw, 'This connect link expired.');
         setClient(d.clientName ?? 'Your agent');
+        setApp(d);
         if (d.spending) setAsksToSpend(true);
         if (d.signedIn) {
           setConsent({
             email: d.email,
             localAgent: d.localAgent,
+            redirectHost: d.redirectHost,
+            asksEachTime: d.asksEachTime,
             ...(d.spending && d.spending !== true ? { spending: d.spending } : {})
           });
         }
@@ -176,7 +197,9 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
   const name = client ?? 'Your agent';
   const midName = name === 'Your agent' ? 'your agent' : name;
   const spending = consent?.spending;
-  const permissions = spending ? spendingPermissions(allowanceUsd, days) : READ_ONLY;
+  const permissions = spending
+    ? spendingPermissions({ allowanceUsd, days, asksEachTime: consent.asksEachTime })
+    : READ_ONLY;
   const amountValid =
     !spending ||
     (Number.isFinite(allowanceUsd) &&
@@ -197,6 +220,7 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
           name={name}
           midName={midName}
           email={consent.email}
+          host={consent.redirectHost}
           permissions={permissions}
           spending={spending}
           allowanceUsd={allowanceUsd}
@@ -212,6 +236,7 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
       ) : (
         <ConnectSignIn
           midName={midName}
+          app={app}
           asksToSpend={asksToSpend}
           sent={sent}
           email={email}
