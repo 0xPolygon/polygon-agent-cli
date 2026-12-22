@@ -12,6 +12,15 @@ export function rememberSignedInWallet(wallet: string): void {
   }
 }
 
+/** Whoever signs in or out on the site next replaces it. */
+export function forgetSignedInWallet(): void {
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    // Nothing was kept.
+  }
+}
+
 export function signedInWallet(): string | null {
   try {
     return sessionStorage.getItem(KEY);

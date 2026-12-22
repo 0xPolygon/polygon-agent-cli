@@ -44,3 +44,19 @@ export function isRelayReturn(search: string): boolean {
   const params = new URLSearchParams(search);
   return OAUTH_CALLBACK_PARAMS.some((key) => params.has(key));
 }
+
+// True when this tab sent the visitor to Google for this session and they came
+// back signed in. Anyone can write a link that only looks like a return.
+export function isOwnGoogleReturn(params: {
+  search: string;
+  session: string;
+  sentToGoogle: string | null;
+}): boolean {
+  const query = new URLSearchParams(params.search);
+  return (
+    params.session !== '' &&
+    params.sentToGoogle === params.session &&
+    query.has('code') &&
+    !query.has('error')
+  );
+}

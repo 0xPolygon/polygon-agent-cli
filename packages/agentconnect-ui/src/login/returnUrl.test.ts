@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getSessionId, isRelayReturn } from './returnUrl.ts';
+import { getSessionId, isOwnGoogleReturn, isRelayReturn } from './returnUrl.ts';
 
 describe('getSessionId', () => {
   it('reads the session from the query string', () => {
@@ -51,5 +51,16 @@ describe('isRelayReturn', () => {
 
   it('is false for an empty query string', () => {
     expect(isRelayReturn('')).toBe(false);
+  });
+});
+
+describe('isOwnGoogleReturn', () => {
+  it('needs this tab to have gone to Google for the same session, and a sign-in back', () => {
+    const real = { search: '?code=a&state=b', session: 's1', sentToGoogle: 's1' };
+    expect(isOwnGoogleReturn(real)).toBe(true);
+    // A link written to look like a return.
+    expect(isOwnGoogleReturn({ ...real, sentToGoogle: null })).toBe(false);
+    expect(isOwnGoogleReturn({ ...real, sentToGoogle: 's2' })).toBe(false);
+    expect(isOwnGoogleReturn({ ...real, search: '?error=denied&state=b' })).toBe(false);
   });
 });

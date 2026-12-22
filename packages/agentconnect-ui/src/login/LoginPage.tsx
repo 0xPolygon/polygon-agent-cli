@@ -20,7 +20,7 @@ import { MethodChoice } from './MethodChoice.js';
 import { NoSession } from './NoSession.js';
 import { OtpForm } from './OtpForm.js';
 import { isConfirmed, rememberConfirmed } from './requestSummary.js';
-import { getSessionId, isRelayReturn } from './returnUrl.js';
+import { getSessionId, isOwnGoogleReturn, isRelayReturn } from './returnUrl.js';
 import { SignedIn } from './SignedIn.js';
 import { rememberSignedInWallet } from './signedInWallet.js';
 import { SignInFailed } from './SignInFailed.js';
@@ -120,6 +120,16 @@ const TERMINAL: MachineState['kind'][] = ['success', 'expired', 'failed'];
 // redirect to Google and recovered from here on the bounce back, since a
 // sessionStorage entry survives that round trip on the same origin.
 const SESSION_STORE_KEY = 'oms_login_session';
+// The session this tab last left for Google with.
+const SENT_TO_GOOGLE_KEY = 'oms_login_google';
+
+function sentToGoogle(): string | null {
+  try {
+    return window.sessionStorage.getItem(SENT_TO_GOOGLE_KEY);
+  } catch {
+    return null;
+  }
+}
 
 export function LoginPage() {
   const relayReturn = isRelayReturn(window.location.search);
@@ -185,7 +195,15 @@ export function LoginPage() {
     }
     void postAction(session, { type: 'oidc-callback', callbackUrl: window.location.href }).then(
       (ok) => {
-        if (ok) return;
+        if (ok) {
+          const { search } = window.location;
+          finishedHere.current = isOwnGoogleReturn({
+            search,
+            session,
+            sentToGoogle: sentToGoogle()
+          });
+          return;
+        }
         dispatch({
           type: 'status',
           status: {
@@ -199,13 +217,11 @@ export function LoginPage() {
 
   useEffect(() => {
     if (!confirmed) return;
-    if (state.kind === 'otp-wait' || (relayReturn && state.kind === 'auth-pending')) {
-      finishedHere.current = true;
-    }
+    if (state.kind === 'otp-wait') finishedHere.current = true;
     if (state.kind === 'success' && finishedHere.current) {
       rememberSignedInWallet(state.walletAddress);
     }
-  }, [confirmed, relayReturn, state]);
+  }, [confirmed, state]);
 
   // Once the session is established the user should land on their dashboard
   // without another click; the success card shows briefly, then we move on.
@@ -236,6 +252,11 @@ export function LoginPage() {
             state.kind === 'google-wait'
           ) {
             redirected.current = true;
+            try {
+              window.sessionStorage.setItem(SENT_TO_GOOGLE_KEY, session);
+            } catch {
+              // Private mode: the dashboard asks for a sign-in instead.
+            }
             window.location.assign(status.url);
             return;
           }
