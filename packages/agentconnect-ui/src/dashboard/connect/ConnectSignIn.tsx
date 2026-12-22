@@ -7,8 +7,6 @@ import { ConnectEmailForm } from './ConnectEmailForm.js';
 import { ConnectGoogleButton } from './ConnectGoogleButton.js';
 
 interface ConnectSignInProps {
-  // What the app calls itself, if it said.
-  clientName: string | null;
   midName: string;
   // Null when the link couldn't be loaded.
   app: { localAgent: boolean; redirectHost: string | null } | null;
@@ -25,7 +23,6 @@ interface ConnectSignInProps {
 }
 
 export function ConnectSignIn({
-  clientName,
   midName,
   app,
   asksToSpend,
@@ -47,13 +44,7 @@ export function ConnectSignIn({
             ? 'Sign in, then choose how much it can spend.'
             : 'Sign in, then choose what it can do.'}
         </p>
-        {app && (
-          <AppDestination
-            clientName={clientName}
-            localAgent={app.localAgent}
-            host={app.redirectHost}
-          />
-        )}
+        {app && <AppDestination localAgent={app.localAgent} host={app.redirectHost} />}
       </LoginHeading>
       {!sent ? (
         <ConnectEmailForm email={email} busy={busy} setEmail={setEmail} onSubmit={onEmailSubmit} />

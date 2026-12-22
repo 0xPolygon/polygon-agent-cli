@@ -8,8 +8,6 @@ import { PermissionList } from './PermissionList.js';
 import { SpendingLimit } from './SpendingLimit.js';
 
 interface ConnectConsentProps {
-  // What the app calls itself, if it said.
-  clientName: string | null;
   name: string;
   midName: string;
   email: string | null;
@@ -26,7 +24,6 @@ interface ConnectConsentProps {
 }
 
 export function ConnectConsent({
-  clientName,
   name,
   midName,
   email,
@@ -45,11 +42,7 @@ export function ConnectConsent({
     <>
       <LoginHeading title={`Allow ${midName} to use your wallet?`}>
         {email && <p className="m-0 text-sm text-muted">Signed in as {email}</p>}
-        <AppDestination
-          clientName={clientName}
-          localAgent={app.localAgent}
-          host={app.redirectHost}
-        />
+        <AppDestination localAgent={app.localAgent} host={app.redirectHost} />
       </LoginHeading>
       <PermissionList permissions={permissions} />
       {spending && (

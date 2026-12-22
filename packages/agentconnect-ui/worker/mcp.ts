@@ -99,7 +99,7 @@ const TOOLS = [
     // Only reads the owner's own wallet: it changes nothing and reaches no one else.
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     securitySchemes: [{ type: 'oauth2', scopes: ['wallet'] }],
-    // Names the signed-in account (the consent screen says so), so ChatGPT can tell connected accounts apart.
+    // Names the signed-in account, so ChatGPT can tell connected accounts apart.
     _meta: { 'openai/profile': true }
   },
   {

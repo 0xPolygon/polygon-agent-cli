@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { AppDestination } from './AppDestination.js';
 
 const shown = (localAgent: boolean, host: string | null) =>
-  renderToStaticMarkup(createElement(AppDestination, { clientName: 'Claude', localAgent, host }));
+  renderToStaticMarkup(createElement(AppDestination, { localAgent, host }));
 
 describe('AppDestination', () => {
   it('says "this computer" only for an agent known to be on it', () => {
