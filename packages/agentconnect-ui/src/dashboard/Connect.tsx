@@ -147,7 +147,7 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
         const raw: unknown = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(errorMessage(raw) ?? 'Something went wrong. Try again.');
         const d = parseBody(ConnectInfoSchema, raw, 'This connect link expired.');
-        setClient(d.clientName ?? 'Your agent');
+        setClient(d.clientName ?? null);
         setApp(d);
         if (d.spending) setAsksToSpend(true);
         if (d.signedIn) {
@@ -217,10 +217,11 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
     <LoginShell>
       {consent ? (
         <ConnectConsent
+          clientName={client}
           name={name}
           midName={midName}
           email={consent.email}
-          host={consent.redirectHost}
+          app={consent}
           permissions={permissions}
           spending={spending}
           allowanceUsd={allowanceUsd}
@@ -235,6 +236,7 @@ export function Connect({ finishing = false }: { finishing?: boolean }) {
         <ConnectLoading finishing={finishing} />
       ) : (
         <ConnectSignIn
+          clientName={client}
           midName={midName}
           app={app}
           asksToSpend={asksToSpend}
