@@ -102,6 +102,19 @@ describe('signed in on the site (session cookie)', () => {
     expect(res.headers.get('Set-Cookie')).toMatch(new RegExp(`^${SESSION_COOKIE}=os1\\.`));
   });
 
+  it('says to wait when codes were asked for too often', async () => {
+    vi.spyOn(OwnerSignIn.prototype, 'startEmail').mockRejectedValue(
+      new Error('Too many OTP requests, try again later')
+    );
+    const res = await handleSessionApi(
+      req('POST', '/api/session/email/start', { body: { email: 'owner@example.com' } }),
+      env({ OAUTH_KV: fakeKv().kv }),
+      '/api/session/email/start'
+    );
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ message: expect.stringContaining('Wait a minute') });
+  });
+
   it('GET /api/session names the wallet; DELETE clears the cookie', async () => {
     const e = env({ OAUTH_KV: fakeKv().kv });
     const c = await cookie();
