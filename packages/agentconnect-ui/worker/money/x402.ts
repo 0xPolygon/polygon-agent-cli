@@ -90,6 +90,8 @@ export interface X402Store {
 export interface X402Deps extends EngineDeps {
   signerKey: () => Promise<`0x${string}`>;
   x402: X402Store;
+  // Throws once the connection has ended or its allowance has expired.
+  requireOpen: () => Promise<void>;
   // Reads the signer's balance (viem in production).
   signerBalance?: (p: { chainId: number; asset: Address; signer: Address }) => Promise<bigint>;
   fetch?: typeof fetch;
@@ -339,6 +341,8 @@ export async function payAndFetch(
   const id = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
   let sent = false;
   client.onAfterPaymentCreation(async ({ paymentPayload }) => {
+    // Waiting for the funds can take a minute, so check again before it's sent.
+    await deps.requireOpen();
     const auth = (
       paymentPayload as { payload?: { authorization?: { value?: string; validBefore?: string } } }
     ).payload?.authorization;

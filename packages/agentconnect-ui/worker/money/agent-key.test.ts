@@ -228,6 +228,23 @@ describe('AgentKey', () => {
     ).toMatchObject(expired);
   });
 
+  it('tells the owner the lowest price a sale may take', async () => {
+    const { storage, ask } = setup();
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const plan = planToJson(
+      buildPlan({ allowanceUsd: 100, days: 30, heldChainIds: [], prices: PRICES, now: START })
+    );
+    await storage.put('approved', { plan, approvedAt: START.toISOString() });
+    const priceShown = async (price: object) => {
+      const request = { op: 'pm_sell', market: 'm', outcome: 'Yes', shares: 'all', ...price };
+      const res = await ask({ op: 'propose', wallet: WALLET, appName: 'Claude', request });
+      return JSON.stringify(res);
+    };
+    expect(await priceShown({ limitPrice: 0.6 })).toContain('0.6 a share');
+    expect(await priceShown({ minPrice: 0.4 })).toContain('0.4 a share');
+    expect(await priceShown({})).toContain('No minimum');
+  });
+
   it('runs one request at a time', async () => {
     const order: string[] = [];
     let release!: () => void;

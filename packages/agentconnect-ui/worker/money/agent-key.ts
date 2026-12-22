@@ -652,7 +652,18 @@ export class AgentKey {
       ];
     } else if (request.op === 'pm_sell') {
       title = `Sell ${request.shares} "${request.outcome}" shares on Polymarket`;
-      details = [{ label: 'Market', value: request.market }];
+      details = [
+        { label: 'Market', value: request.market },
+        request.limitPrice !== undefined
+          ? { label: 'Limit price', value: `${request.limitPrice} a share` }
+          : {
+              label: 'Sell for at least',
+              value:
+                request.minPrice !== undefined
+                  ? `${request.minPrice} a share`
+                  : 'No minimum: sells at the market price'
+            }
+      ];
     } else if (request.op === 'earn_deposit') {
       const { vault, amount } = await depositCall(
         { ...request, wallet: getAddress(record.wallet) },
@@ -700,11 +711,12 @@ export class AgentKey {
 
   // --- Polymarket -----------------------------------------------------------------
 
-  // Trading isn't checked against the allowance's sessions, so its end is checked
-  // here. Cancelling, redeeming and withdrawing stay open: they bring money back.
+  // Trades and x402 payments are signed with keys the allowance's sessions don't
+  // cover, so its end is checked here, again right before each is signed.
+  // Cancelling, redeeming and withdrawing stay open: they bring money back.
   private async requireOpenAllowance(): Promise<void> {
     const approved = await this.storage.get<Approved>('approved');
-    if (!approved) throw NOT_CONNECTED();
+    if (!approved || (await this.storage.get('revoked'))) throw NOT_CONNECTED();
     if (Date.parse(approved.plan.expiresAt) <= this.now().getTime()) {
       throw new MoneyError({
         code: 'session_expired',
@@ -1007,12 +1019,14 @@ export class AgentKey {
 
   private async revoke(record: KeyRecord): Promise<{ revoked: boolean }> {
     await this.storage.put('revoked', true);
-    const key = await this.privateKey();
     let revoked = Date.parse(record.expiresAt) <= this.now().getTime();
-    if (key && !revoked) {
+    if (!revoked) {
       try {
-        await this.client(key).revokeCredential({ credentialId: record.credentialId });
-        revoked = true;
+        const key = await this.privateKey();
+        if (key) {
+          await this.client(key).revokeCredential({ credentialId: record.credentialId });
+          revoked = true;
+        }
       } catch (error) {
         // 401: OMS no longer accepts the key, so it has no access left.
         revoked = httpStatus(error) === 401;
@@ -1127,6 +1141,7 @@ export class AgentKey {
         ],
         putPending: (p: PendingAuthorization) => storage.put(`x402:${p.id}`, p)
       },
+      requireOpen: () => this.requireOpenAllowance(),
       ...this.x402Overrides
     };
   }
@@ -1176,6 +1191,7 @@ export class AgentKey {
           deps
         }),
       usdcBalance: () => deps.balanceOf({ chainId: 137, token: USDC }),
+      requireOpen: () => this.requireOpenAllowance(),
       polygonRpcUrl: rpcUrl(137, this.env.INDEXER_ACCESS_KEY),
       now: this.now,
       sleep: this.sleep,

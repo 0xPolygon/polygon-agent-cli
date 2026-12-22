@@ -206,6 +206,7 @@ function setup(
     },
     walletAddress: WALLET,
     ownerRegion,
+    requireOpen: async () => {},
     sendUsdc: async ({ to, amount }) => {
       calls.sends.push({ to, amount, pendingAtSend: store.get('pm-deposit') });
       world.usdc -= amount;
@@ -295,6 +296,27 @@ describe('region gating', () => {
     expect(new Set(refusals)).toEqual(new Set(['region_blocked']));
     expect(env.calls.sends).toHaveLength(0);
     await expect(pmMarkets({}, deps)).resolves.toMatchObject({ count: 1 });
+  });
+
+  it('places no order once the connection has ended', async () => {
+    const env = setup({ pusd: 5_000_000n, shares: 3_000_000n });
+    await withAccount(env);
+    const deps = {
+      ...env.deps,
+      requireOpen: async () => {
+        throw new MoneyError({ code: 'not_connected', message: 'ended' });
+      }
+    };
+    const pick = { market: 'will-it-rain', outcome: 'yes' };
+    for (const order of [
+      pmBuy({ ...pick, usd: '1' }, deps),
+      pmBuy({ ...pick, usd: '1', limitPrice: 0.3 }, deps),
+      pmSell({ ...pick, shares: 'all' }, deps),
+      pmSell({ ...pick, shares: 'all', limitPrice: 0.6 }, deps)
+    ]) {
+      expect(await reason(order)).toBe('not_connected');
+    }
+    expect(env.calls.orders).toHaveLength(0);
   });
 
   it('refuses buys and deposits from a close-only region but still sells', async () => {

@@ -385,16 +385,15 @@ export async function handleAgentsApi(req: Request, env: Env, path: string): Pro
       const grantId = decodeURIComponent(m[1]);
       // Its key goes too: revoked on OMS, so nothing it approved can be spent.
       const keyId = await grantKeyId(env.OAUTH_PROVIDER, owner.wallet, grantId);
-      // The app's access ends first, so it can't ask for more meanwhile.
-      await env.OAUTH_PROVIDER.revokeGrant(grantId, owner.wallet);
+      // It goes first: if it can't be reached, the app stays listed to try again.
       if (keyId && env.AGENT_KEYS) {
-        await agentKey(
-          env.AGENT_KEYS,
-          keyId
-        )({ op: 'revoke', wallet: owner.wallet }).catch((err) =>
-          logError('Revoking the connection key failed', { err, grantId, keyId })
-        );
+        const res = await agentKey(env.AGENT_KEYS, keyId)({ op: 'revoke', wallet: owner.wallet });
+        // Not connected: an earlier try already removed it.
+        if (!res.ok && res.error.code !== 'not_connected') {
+          throw new Error(`Revoking the connection key failed: ${res.error.error}`);
+        }
       }
+      await env.OAUTH_PROVIDER.revokeGrant(grantId, owner.wallet);
       return json({ disconnected: true });
     }
     return fail(404, 'not_found', 'No such endpoint');
