@@ -15,4 +15,4 @@ permissions:
 
 jobs:
   conformance:
-    uses: 0xPolygon/pipelines/.github/workflows/apps-release-conformance.yml@main
+    uses: 0xPolygon/pipelines/.github/workflows/apps-release-conformance.yml@261ababadbbbd22a34327aa5337a55624c783ca8 # main

@@ -19,6 +19,6 @@ permissions:
 
 jobs:
   claude:
-    uses: 0xPolygon/pipelines/.github/workflows/apps-claude.yml@main
+    uses: 0xPolygon/pipelines/.github/workflows/apps-claude.yml@261ababadbbbd22a34327aa5337a55624c783ca8 # main
     secrets:
       CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}

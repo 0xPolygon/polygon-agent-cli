@@ -12,7 +12,7 @@ jobs:
     name: CI - lint / typecheck / test / build
     runs-on: ubuntu-latest
     steps:
-      - uses: 0xPolygon/pipelines/.github/actions/ci@main
+      - uses: 0xPolygon/pipelines/.github/actions/ci@261ababadbbbd22a34327aa5337a55624c783ca8 # main
       # The shared `ci` action covers lint/typecheck/test. `build` is added
       # here because agentconnect-ui's Vite build is only otherwise exercised by
       # its deploy workflows — without this step a broken bundle would land on
@@ -32,4 +32,4 @@ jobs:
     # A separate PR-check status, so a codegen drift failure is identifiable at
     # a glance. It runs each package's `codegen-drift-check` script where one
     # exists, and is a fast green check while no package has one.
-    uses: 0xPolygon/pipelines/.github/workflows/apps-codegen-drift-check.yml@main
+    uses: 0xPolygon/pipelines/.github/workflows/apps-codegen-drift-check.yml@261ababadbbbd22a34327aa5337a55624c783ca8 # main
