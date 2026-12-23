@@ -3,6 +3,11 @@
 
 const MAX_CAUSE_DEPTH = 5;
 
+// viem puts the RPC URL in its messages, and the URL's last part is the access key (money/rpc.ts).
+function redact(text: string): string {
+  return text.replace(/(nodes\.sequence\.app\/[^/\s]+\/)[^\s"')]+/g, '$1[redacted]');
+}
+
 type SerializedError = {
   type: string;
   message: string;
@@ -13,11 +18,11 @@ type SerializedError = {
 
 function serializeError(err: unknown, depth = 0): SerializedError {
   if (!(err instanceof Error)) {
-    return { type: typeof err, message: typeof err === 'string' ? err : safeString(err) };
+    return { type: typeof err, message: redact(safeString(err)) };
   }
-  const out: SerializedError = { type: err.constructor.name, message: err.message };
+  const out: SerializedError = { type: err.constructor.name, message: redact(err.message) };
   if ('code' in err && typeof err.code === 'string') out.code = err.code;
-  if (err.stack) out.stack = err.stack;
+  if (err.stack) out.stack = redact(err.stack);
   if (err.cause !== undefined && depth < MAX_CAUSE_DEPTH) {
     out.cause = serializeError(err.cause, depth + 1);
   }
