@@ -244,10 +244,6 @@ export const SPEND_OPS: ReadonlySet<string> = new Set([
   'pm_sell'
 ]);
 
-// Money on Polymarket is outside the allowance, so no app trades it without
-// the owner's approval.
-export const ALWAYS_APPROVED_OPS: ReadonlySet<string> = new Set(['pm_buy', 'pm_sell']);
-
 export type OwnerRegion = { country: string | null; region: string | null };
 
 // Our own sites, subdomains included: never paid as a service.

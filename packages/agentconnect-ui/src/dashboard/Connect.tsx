@@ -83,7 +83,10 @@ function spendingPermissions(params: {
         : `Send and pay ${upTo}, without asking you each time`
     },
     { icon: ArrowLeftRight, text: 'Swap and bridge tokens within that limit' },
-    { icon: TrendingUp, text: 'Trade on Polymarket, once you approve each trade' }
+    {
+      icon: TrendingUp,
+      text: 'Trade with everything in your Polymarket account, outside that limit'
+    }
   ];
 }
 

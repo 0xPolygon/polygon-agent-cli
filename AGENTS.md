@@ -91,8 +91,7 @@ Read `packages/agentconnect-ui/worker/index.ts` first; it routes everything.
 - **Client profiles** (`worker/profiles.ts`) define each client's tool allow-list, whether
   connecting asks for an allowance, and whether its spends wait for the owner's approval. A client
   is matched to a profile by `profileForClient` there (configured client ids first, then redirect
-  URIs); give a client different rules through a profile, not by special-casing tools. Polymarket
-  trades are the exception: they wait for the owner in every profile.
+  URIs); give a client different rules through a profile, not by special-casing tools.
 - **Why a money-moving connection gets its own key in its own Durable Object**
   (`worker/money/agent-key.ts`): the blast radius of any one connection is its own allowance, and
   the object serialises requests so a nonce or transfer record can't race. Allowance planning
