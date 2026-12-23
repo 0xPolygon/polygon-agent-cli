@@ -44,6 +44,19 @@ describe('transfer', () => {
     expect(fake.calls.prepare).toBe(1);
   });
 
+  it('refuses a price that looks wrong, rather than undercounting the spend', async () => {
+    // Approved at $2500: $5 is implausible for ETH, $600 is under a quarter of that price.
+    for (const price of [5, 600]) {
+      const fake = fakeEngine();
+      fake.deps.usdPrice = async () => price;
+      expect(await code(send(fake, 10n ** 15n, WETH))).toBe('upstream_unavailable');
+      expect(fake.calls.prepare).toBe(0);
+    }
+    const fallen = fakeEngine({ balance: 10n ** 18n });
+    fallen.deps.usdPrice = async () => 700;
+    await expect(send(fallen, 10n ** 15n, WETH)).resolves.toMatchObject({ usd: 0.7 });
+  });
+
   it('refuses more than the on-chain limit has left', async () => {
     const fake = fakeEngine({ used: 99_000_000n });
     expect(await code(send(fake, 2_000_000n))).toBe('allowance_exhausted');

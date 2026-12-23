@@ -20,6 +20,7 @@ import { findNetworkById } from '@polygonlabs/oms-wallet';
 import type { Plan } from './plan.ts';
 
 import { httpStatus, keyRefused, mapOmsError, MoneyError, upstreamErrorName } from './errors.ts';
+import { priceInBand } from './plan.ts';
 import { chainLabel, findSupportedToken } from './tokens.ts';
 
 export type SpendPurpose = 'send' | 'trade' | 'x402';
@@ -87,6 +88,8 @@ export interface EngineDeps {
   rpcUrl?: (chainId: number) => string | undefined;
 }
 
+// The lowest share of the price at approval that a spend is still valued at.
+const MIN_PRICE_SHARE = 0.25;
 const POLL_MS = 2_000;
 const POLL_TIMEOUT_MS = 60_000;
 // Without a recorded quote expiry, assume a prepared transaction is dead after this.
@@ -428,6 +431,18 @@ export async function checkTransfer(params: {
     throw new MoneyError({
       code: 'upstream_unavailable',
       message: `No current USD price for ${symbol}, so the allowance total can't be checked. Try again shortly.`
+    });
+  }
+  // A price far too low would count too little against the allowance.
+  const kind = planGrant?.kind ?? known?.kind;
+  if (
+    (kind && !priceInBand(kind, priceUsd)) ||
+    (planGrant && priceUsd < planGrant.priceUsd * MIN_PRICE_SHARE)
+  ) {
+    throw new MoneyError({
+      code: 'upstream_unavailable',
+      message: `The USD price for ${symbol} looks wrong ($${priceUsd}), so the allowance total can't be checked. Try again shortly.`,
+      hint: 'If the price really has fallen this far, ask the owner to connect again from this app.'
     });
   }
   const usd = usdFor({ amount: params.amount, decimals, priceUsd });

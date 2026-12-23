@@ -88,6 +88,12 @@ const PRICE_BANDS: Partial<Record<TokenKind, [number, number]>> = {
   pol: [0.001, 100]
 };
 
+/** Whether a USD price is plausible for this kind of token. */
+export function priceInBand(kind: TokenKind, price: number): boolean {
+  const band = PRICE_BANDS[kind];
+  return !band || (price >= band[0] && price <= band[1]);
+}
+
 function priceFor(params: {
   chainId: number;
   symbol: string;
@@ -103,8 +109,7 @@ function priceFor(params: {
       message: `No USD price for ${params.symbol} on ${chainLabel(params.chainId)}; not guessing a limit. Try again shortly.`
     });
   }
-  const band = PRICE_BANDS[params.kind];
-  if (band && !(price >= band[0] && price <= band[1])) {
+  if (!priceInBand(params.kind, price)) {
     throw new MoneyError({
       code: 'upstream_unavailable',
       message: `The USD price for ${params.symbol} on ${chainLabel(params.chainId)} looks wrong ($${price}); not setting a limit from it. Try again shortly.`
