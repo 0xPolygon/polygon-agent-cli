@@ -2,6 +2,8 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
+import relay from './relay.ts';
+
 const base = 'https://relay.test';
 
 // Session ids are unique per test: the Durable Object namespace is shared across a file.
@@ -155,6 +157,35 @@ describe('relay in the Workers runtime', { timeout: 10_000 }, () => {
     const after = await post('/api/login/action', { session, action: { type: 'google' } });
     expect(after.status).equal(410);
     expect(await after.json()).deep.equal({ error: 'finished' });
+  });
+
+  it('refuses registrations over the limit for one address, without creating a session', async () => {
+    const limitedEnv = {
+      ...env,
+      REGISTER_LIMITER: {
+        limit: async ({ key }: { key: string }) => ({ success: key !== '1.1.1.1' })
+      }
+    };
+    const registerFrom = (ip: string, session: string) =>
+      relay.fetch(
+        new Request(`${base}/api/login/register`, {
+          method: 'POST',
+          headers: { 'CF-Connecting-IP': ip },
+          body: JSON.stringify({ session })
+        }),
+        limitedEnv
+      );
+
+    const refused = newSession();
+    const res = await registerFrom('1.1.1.1', refused);
+    expect(res.status).equal(429);
+    expect(res.headers.get('retry-after')).equal('60');
+    expect(res.headers.get('access-control-allow-origin')).equal('*');
+    expect(await (await getStatus(refused)).json()).deep.equal({ status: 'expired' });
+
+    const allowed = newSession();
+    expect((await registerFrom('2.2.2.2', allowed)).status).equal(204);
+    expect(await (await getStatus(allowed)).json()).deep.equal({ status: 'awaiting-method' });
   });
 
   it('clears the session when its expiry alarm fires', async () => {
