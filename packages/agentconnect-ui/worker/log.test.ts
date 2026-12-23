@@ -47,6 +47,19 @@ describe('worker log helper', () => {
     expect(node.message).toBe('e5');
   });
 
+  it('removes the RPC access key from messages, stacks and causes', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const url = 'https://nodes.sequence.app/polygon/secret-key';
+    const cause = new Error(`HTTP request failed.\nURL: ${url}\nStatus: 503`);
+    logError('read failed', { err: new Error(`balance: ${url}`, { cause }) });
+    logError('string', { err: url });
+    const lines = spy.mock.calls.map((c) => String(c[0]));
+    expect(lines.join()).not.toContain('secret-key');
+    expect(JSON.parse(lines[0] ?? '').err.cause.message).toBe(
+      'HTTP request failed.\nURL: https://nodes.sequence.app/polygon/[redacted]\nStatus: 503'
+    );
+  });
+
   it('serialises thrown non-Error values', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     logError('string', { err: 'plain' });
