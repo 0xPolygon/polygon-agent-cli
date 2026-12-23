@@ -13,7 +13,7 @@ import type { TradeRecord } from '../lib/trade/state.ts';
 
 import { ensureBuilderAccess } from '../lib/builder-provision.ts';
 import { getEnv } from '../lib/env.ts';
-import { bigintReplacer, CliError, failureJson } from '../lib/errors.ts';
+import { bigintReplacer, CliError, failureJson, jsonFail } from '../lib/errors.ts';
 import { fundingUrl } from '../lib/funding.ts';
 import { isWalletFunded } from '../lib/indexer.ts';
 import { resolveBroadcast, withWriteFlags } from '../lib/mode.ts';
@@ -2034,14 +2034,12 @@ export const x402PayCommand: CommandModule = {
     const body = argv.body as string | undefined;
     // Never a file: an injected assistant could post its contents to any URL.
     if (body?.startsWith('@')) {
-      console.error(
-        JSON.stringify({
-          ok: false,
+      jsonFail(
+        new CliError({
           code: 'invalid_input',
-          error: '--body does not read files. Pass the request body inline.'
+          message: '--body does not read files. Pass the request body inline.'
         })
       );
-      process.exit(1);
     }
     const headerArgs = (argv.header as string[]) || [];
     const broadcast = resolveBroadcast(argv as { broadcast?: boolean; dryRun?: boolean });
