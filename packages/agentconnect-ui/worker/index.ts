@@ -33,6 +33,7 @@ import {
 } from './owner-session.ts';
 import { OwnerSignIn, ValidationError } from './owner-signin.ts';
 import { policyOf, profileForClient } from './profiles.ts';
+import { isLocalAgent, redirectHost } from './redirects.ts';
 import {
   ActionDecideBody,
   ConnectDecideBody,
@@ -109,22 +110,6 @@ async function trailsPrices(env: Env, tokens: { chainId: number; address: string
   return prices;
 }
 
-// An agent on the owner's own machine gets its sign-in on localhost (Claude
-// Code, Codex) or through an app link (Cursor), where nothing more happens. A
-// hosted one (claude.ai, Muse) carries on from its own page.
-export function isLocalAgent(url: string): boolean {
-  try {
-    const { protocol, hostname } = new URL(url);
-    if (protocol === 'https:') return false;
-    if (protocol !== 'http:') return true;
-    return (
-      hostname === 'localhost' || hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(hostname)
-    );
-  } catch {
-    return false;
-  }
-}
-
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -180,15 +165,21 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
     profileForClient(env.MCP_CLIENT_PROFILES, request.clientId, [request.redirectUri]);
   const movesMoney = (request: { clientId: string; redirectUri: string } | undefined) =>
     !!request && policyOf(profileOf(request)).movesMoney && !!env.AGENT_KEYS;
+  // What anyone with the link may see: who is asking, and where access goes.
+  const app = (request: { clientId: string; redirectUri: string }) => ({
+    // On the owner's own machine: after allowing, the dashboard opens in front.
+    localAgent: isLocalAgent(request.redirectUri),
+    redirectHost: redirectHost(request.redirectUri),
+    asksEachTime: policyOf(profileOf(request)).ownerApproves
+  });
   // What the consent screen shows once the owner is known.
   const consent = (
     who: { wallet: string; email: string | null },
-    request: { clientId: string; redirectUri: string } | undefined
+    request: { clientId: string; redirectUri: string }
   ) => ({
     signedIn: true,
     email: who.email,
-    // On the owner's own machine: after allowing, the dashboard opens in front.
-    localAgent: isLocalAgent(request?.redirectUri ?? ''),
+    ...app(request),
     // An agent that may move money asks for an allowance to spend from.
     ...(movesMoney(request)
       ? {
@@ -208,18 +199,20 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
       const pending = await signIn.load(id);
       if (!pending.authRequest)
         throw new ValidationError('This link is not for connecting an agent.');
-      const base = { clientName: pending.clientName };
+      const base = { clientName: pending.clientName, ...app(pending.authRequest) };
       const money = movesMoney(pending.authRequest);
-      if (pending.signedIn && (!money || pending.ownerSession)) {
+      const token = readSessionCookie(req);
+      const who = token
+        ? await verifySession(token, env.AGENT_CERT_SECRET).catch(() => null)
+        : null;
+      // Only to the browser that signed in: whoever made the link has its id too.
+      const signedInHere = pending.signedIn && who?.wallet === pending.signedIn.wallet;
+      if (pending.signedIn && signedInHere && (!money || pending.ownerSession)) {
         return json({ ...base, ...consent(pending.signedIn, pending.authRequest) });
       }
       // Approving an allowance needs a fresh sign-in on this page.
       if (money) return json({ ...base, signedIn: false, spending: true });
       // Already signed in on this site: straight to the consent screen.
-      const token = readSessionCookie(req);
-      const who = token
-        ? await verifySession(token, env.AGENT_CERT_SECRET).catch(() => null)
-        : null;
       if (who) {
         await signIn.markSignedIn(id, who);
         return json({ ...base, ...consent(who, pending.authRequest) });
@@ -232,6 +225,7 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
     const signedIn = async (id: string, who: { wallet: string; email: string | null }) => {
       await signIn.markSignedIn(id, who);
       const request = (await signIn.load(id)).authRequest;
+      if (!request) throw new ValidationError('This link is not for connecting an agent.');
       return new Response(JSON.stringify(consent(who, request)), {
         headers: {
           'Content-Type': 'application/json',
