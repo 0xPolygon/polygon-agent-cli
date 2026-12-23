@@ -1,5 +1,21 @@
 # @polygonlabs/agentconnect-ui
 
+## 0.2.7
+
+### Patch Changes
+
+- [#319](https://github.com/0xPolygon/polygon-agent-cli/pull/319) [`7ad9db3`](https://github.com/0xPolygon/polygon-agent-cli/commit/7ad9db345ab98d62ad4c9c03b480fd02cf82fb8e) Thanks [@shan8851](https://github.com/shan8851)! - Clearer screen when connecting an app. It now shows where access goes, what the app can see, and whether it asks before each payment. A hosted app we don't recognise asks you to approve every payment; apps already connected keep working as before.
+
+- [#318](https://github.com/0xPolygon/polygon-agent-cli/pull/318) [`ea3dbb6`](https://github.com/0xPolygon/polygon-agent-cli/commit/ea3dbb65695a6bc42a970caf3ec2e45761016528) Thanks [@shan8851](https://github.com/shan8851)! - Clearer sign-in and dashboard links. The sign-in page now shows what a request is asking for and has you confirm that you started it. A dashboard link shows a wallet view-only until you sign in to it, and adding money needs that sign-in. The funding screen shows the full wallet address.
+
+- [#323](https://github.com/0xPolygon/polygon-agent-cli/pull/323) [`013b42c`](https://github.com/0xPolygon/polygon-agent-cli/commit/013b42c1d4c78a3483cd11023c3d4fb4666e44a1) Thanks [@shan8851](https://github.com/shan8851)! - Update es-toolkit to 1.53.2 for an upstream security fix.
+
+- [#325](https://github.com/0xPolygon/polygon-agent-cli/pull/325) [`7b3c859`](https://github.com/0xPolygon/polygon-agent-cli/commit/7b3c85935b3844a316f3c2d68575baf12d8f3a06) Thanks [@shan8851](https://github.com/shan8851)! - Server error logs no longer include the RPC access key.
+
+- [#327](https://github.com/0xPolygon/polygon-agent-cli/pull/327) [`7a14e03`](https://github.com/0xPolygon/polygon-agent-cli/commit/7a14e030f59f0d31190919939fe1b33abe55c2b5) Thanks [@shan8851](https://github.com/shan8851)! - A connected agent's spend is now refused when the token's current price looks clearly wrong, so it can't be undercounted against the allowance.
+
+- [#328](https://github.com/0xPolygon/polygon-agent-cli/pull/328) [`bddb88d`](https://github.com/0xPolygon/polygon-agent-cli/commit/bddb88d4c79b8458aa7e23fb71c8bc9cc14e88ea) Thanks [@shan8851](https://github.com/shan8851)! - The wallet a connected agent sees now names tokens the way the CLI does. A token that isn't on the reviewed list is marked `unverified`, and a name that isn't a plain short symbol is replaced by the token's address.
+
 ## 0.2.6
 
 ### Patch Changes

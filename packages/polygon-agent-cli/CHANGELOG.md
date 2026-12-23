@@ -1,5 +1,13 @@
 # Change Log
 
+## 0.18.2
+
+### Patch Changes
+
+- [#324](https://github.com/0xPolygon/polygon-agent-cli/pull/324) [`916bd57`](https://github.com/0xPolygon/polygon-agent-cli/commit/916bd57574354350e207abccb2edb0f5173a16c9) Thanks [@shan8851](https://github.com/shan8851)! - `x402-pay` no longer reads files through `--url @file` or `--body @file`. Pass the URL and request body inline.
+
+  The README now says that Polymarket trades are not limited by the spending allowance.
+
 ## 0.18.1
 
 ### Patch Changes

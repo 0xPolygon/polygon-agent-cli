@@ -1,5 +1,11 @@
 # @polygonlabs/oidc-relay
 
+## 0.0.6
+
+### Patch Changes
+
+- [#322](https://github.com/0xPolygon/polygon-agent-cli/pull/322) [`befd09c`](https://github.com/0xPolygon/polygon-agent-cli/commit/befd09cfd74469da36c152618b6c612ab98c387f) Thanks [@shan8851](https://github.com/shan8851)! - The sign-in relay now limits how many sign-ins one network address can start per minute. Normal use is unaffected.
+
 ## 0.0.5
 
 ### Patch Changes
