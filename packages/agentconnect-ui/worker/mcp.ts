@@ -26,7 +26,7 @@ import type { KeyRequest, SpendRequest } from './money/agent-key.ts';
 import type { Profile, ProfilePolicy } from './profiles.ts';
 import type { Rpc } from './schemas.ts';
 
-import { logError } from './log.ts';
+import { logError, redact } from './log.ts';
 import { agentKey, SPEND_OPS } from './money/agent-key.ts';
 import { chainLabel, supportedChainIds } from './money/tokens.ts';
 import { publishableKey } from './oms-config.ts';
@@ -411,13 +411,20 @@ const rpcError = (id: Rpc['id'], code: number, message: string) => ({
   error: { code, message }
 });
 
-const toolText = (value: unknown, isError = false) => ({
-  content: [
-    { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }
-  ],
-  ...(isError ? { isError: true } : {}),
-  ...(!isError && typeof value === 'object' && value ? { structuredContent: value } : {})
-});
+// Error text, stored failures included, can carry the RPC access key; it must not reach the app.
+const toolText = (value: unknown, isError = false) => {
+  const text =
+    typeof value === 'string'
+      ? redact(value)
+      : JSON.stringify(value, (_key, v) => (typeof v === 'string' ? redact(v) : v), 2);
+  return {
+    content: [{ type: 'text', text }],
+    ...(isError ? { isError: true } : {}),
+    ...(!isError && typeof value === 'object' && value
+      ? { structuredContent: JSON.parse(text) }
+      : {})
+  };
+};
 
 /** What a wallet holds, most valuable first. A token's own name is passed on only if it's reviewed. */
 export function holdingsFrom(res: Pick<BalancesResult, 'nativeBalances' | 'balances'>) {
