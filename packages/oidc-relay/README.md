@@ -41,6 +41,9 @@ Properties the design is built to keep:
   The return URL must be `https` (or `http` on localhost for development) and
   its host must be on an allow-list in `src/relay.ts`, so an arbitrary URL
   cannot be passed through to the CLI.
+- **Capped registrations.** Anyone can register a session, and each one creates
+  a Durable Object, so registrations are limited per address (`ratelimits` in
+  `wrangler.toml`).
 - **The session id is the credential.** It is long and random, and anyone who
   has it can read and write that session, so it should be treated like a
   short-lived token. CORS is open because the page and the relay are on

@@ -30,6 +30,14 @@ workers_dev = true
 name = "LOGIN_SESSION"
 class_name = "LoginSession"
 
+# Registering a session is open to anyone: at most 30 a minute from one address,
+# since CLIs on shared servers can share one. namespace_id is any number unique
+# to this Cloudflare account; agentconnect-ui uses 4101 and 4102.
+[[env.staging.ratelimits]]
+name = "REGISTER_LIMITER"
+namespace_id = "4201"
+simple = { limit = 30, period = 60 }
+
 [[env.staging.migrations]]
 tag = "v1"
 new_classes = ["OidcHandoff"]
@@ -52,6 +60,11 @@ routes = [{ pattern = "oidc-relay.polygon.technology", custom_domain = true }]
 [[env.production.durable_objects.bindings]]
 name = "LOGIN_SESSION"
 class_name = "LoginSession"
+
+[[env.production.ratelimits]]
+name = "REGISTER_LIMITER"
+namespace_id = "4202"
+simple = { limit = 30, period = 60 }
 
 [[env.production.migrations]]
 tag = "v1"

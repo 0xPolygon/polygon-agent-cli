@@ -24,6 +24,8 @@ export { validCallbackUrl } from './schemas.ts';
 
 interface Env {
   LOGIN_SESSION: DurableObjectNamespace;
+  // Caps registrations per address (wrangler.toml ratelimits). Unset in local dev.
+  REGISTER_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 }
 
 function cors(res: Response): Response {
@@ -62,6 +64,13 @@ export default {
     // POST /api/login/register { session, context? } -> arm a pairing session (CLI).
     // An invalid context is dropped by the session, never a 400.
     if (request.method === 'POST' && url.pathname === '/api/login/register') {
+      // Checked first: each new session id creates a Durable Object.
+      const key = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+      if (env.REGISTER_LIMITER && !(await env.REGISTER_LIMITER.limit({ key })).success) {
+        const limited = json({ error: 'rate_limited' }, 429);
+        limited.headers.set('Retry-After', '60');
+        return limited;
+      }
       let raw: unknown;
       try {
         raw = await request.json();
