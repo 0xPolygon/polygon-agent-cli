@@ -446,6 +446,8 @@ describe('connecting an agent (consent)', () => {
       const failed = { ok: false, error: { code: 'upstream_error', error: 'down' } };
       expect(await disconnect(agentKeys(failed).ns)).toEqual({ status: 500, revoked: [] });
       expect(await disconnect(undefined)).toEqual({ status: 500, revoked: [] });
+      const refused = { ok: true, value: { revoked: false } };
+      expect(await disconnect(agentKeys(refused).ns)).toEqual({ status: 500, revoked: [] });
     });
 
     it('finishes a disconnect whose key is already gone', async () => {

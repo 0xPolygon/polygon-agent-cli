@@ -393,6 +393,9 @@ export async function handleAgentsApi(req: Request, env: Env, path: string): Pro
         if (!res.ok && res.error.code !== 'not_connected') {
           throw new Error(`Revoking the connection key failed: ${res.error.error}`);
         }
+        if (res.ok && !(res.value as { revoked: boolean }).revoked) {
+          throw new Error('The wallet service refused to revoke the connection key');
+        }
       }
       await env.OAUTH_PROVIDER.revokeGrant(grantId, owner.wallet);
       return json({ disconnected: true });
