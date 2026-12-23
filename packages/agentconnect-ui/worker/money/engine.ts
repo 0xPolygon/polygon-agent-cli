@@ -88,6 +88,8 @@ export interface EngineDeps {
   rpcUrl?: (chainId: number) => string | undefined;
 }
 
+// The lowest share of the price at approval that a spend is still valued at.
+const MIN_PRICE_SHARE = 0.25;
 const POLL_MS = 2_000;
 const POLL_TIMEOUT_MS = 60_000;
 // Without a recorded quote expiry, assume a prepared transaction is dead after this.
@@ -365,9 +367,6 @@ export interface TransferCheck {
   allowanceUsd: number;
   spentUsd: number;
 }
-
-// The lowest share of the price at approval that a spend is still valued at.
-const MIN_PRICE_SHARE = 0.25;
 
 /** The checks before a transfer, also used to preview one. */
 export async function checkTransfer(params: {
