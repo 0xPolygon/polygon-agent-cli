@@ -1,3 +1,4 @@
+import { getOAuthApi } from '@cloudflare/workers-oauth-provider';
 import { env, exports } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -90,6 +91,84 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     });
     expect(done.status).equal(200);
     expect(await done.json()).property('status', 'declined');
+  });
+
+  it('answers /mcp only for a live token: not without one, a made-up one, or after disconnecting', async () => {
+    const mcp = (token?: string) =>
+      exports.default.fetch(`${SITE}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+    expect((await mcp()).status).equal(401);
+    expect((await mcp('made-up')).status).equal(401);
+    expect((await mcp('made:up:token')).status).equal(401);
+
+    // Connect a client: the owner's approval is completed directly, the token exchange is real.
+    const oauth = getOAuthApi(
+      {
+        apiRoute: '/mcp',
+        apiHandler: { fetch: async () => new Response() },
+        defaultHandler: { fetch: async () => new Response() },
+        authorizeEndpoint: '/authorize',
+        tokenEndpoint: '/oauth/token',
+        resourceMetadata: { resource: `${SITE}/mcp` }
+      },
+      env
+    );
+    const redirectUri = 'http://localhost:9/cb';
+    const { clientId } = await oauth.createClient({
+      redirectUris: [redirectUri],
+      tokenEndpointAuthMethod: 'none'
+    });
+    const verifier = 'v'.repeat(43);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: 'wallet',
+      state: 'state-1',
+      code_challenge: btoa(String.fromCharCode(...new Uint8Array(digest)))
+        .replaceAll('+', '-')
+        .replaceAll('/', '_')
+        .replaceAll('=', ''),
+      code_challenge_method: 'S256'
+    });
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: await oauth.parseAuthRequest(new Request(`${SITE}/authorize?${query}`)),
+      userId: WALLET,
+      metadata: {},
+      scope: ['wallet'],
+      props: { wallet: WALLET, email: null }
+    });
+    const exchanged = await exports.default.fetch(`${SITE}/oauth/token`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code: new URL(redirectTo).searchParams.get('code') ?? '',
+        code_verifier: verifier
+      })
+    });
+    expect(exchanged.status).equal(200);
+    const { access_token: token } = (await exchanged.json()) as { access_token: string };
+    expect((await mcp(token)).status).equal(200);
+
+    const headers = { cookie: await sessionCookie(), origin: SITE };
+    const listed = await exports.default.fetch(`${SITE}/api/agents`, { headers });
+    const { agents } = (await listed.json()) as { agents: { id: string }[] };
+    expect(agents).length(1);
+    const removed = await exports.default.fetch(`${SITE}/api/agents/${agents[0]?.id}`, {
+      method: 'DELETE',
+      headers
+    });
+    expect(removed.status).equal(200);
+    expect((await mcp(token)).status).equal(401);
   });
 
   it('sends a denied connection back to the agent with its state, and only for the signed-in owner', async () => {
