@@ -1,3 +1,4 @@
+import { afterSignIn } from './signin.js';
 import { SignInArt } from './SignInArt.js';
 import { SignInForm } from './SignInForm.js';
 
@@ -11,7 +12,10 @@ export function Onboarding({ finishing = false }: OnboardingProps) {
       <SignInArt />
       <div className="relative flex flex-1 items-center justify-center px-4 pt-[179px] pb-4 md:min-h-[100dvh] md:py-4">
         <div className="w-full max-w-[400px]">
-          <SignInForm finishing={finishing} onSignedIn={() => window.location.assign('/')} />
+          <SignInForm
+            finishing={finishing}
+            onSignedIn={() => window.location.assign(afterSignIn(finishing))}
+          />
         </div>
       </div>
     </div>

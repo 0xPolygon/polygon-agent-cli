@@ -136,6 +136,18 @@ function fail(status: number, error: string, message: string): Response {
   return json({ error, message }, status);
 }
 
+// OMS refusals (a wrong code, an expired one, too many codes) are the owner's to fix.
+function signInFailure(err: unknown): Response {
+  const message = err instanceof Error ? err.message : '';
+  if (/too many/i.test(message)) {
+    return fail(429, 'rate_limited', 'Too many tries. Wait a minute, then try again.');
+  }
+  if (/code|otp|expired|invalid/i.test(message)) {
+    return fail(400, 'sign_in_failed', 'That sign-in did not work. Check the code and try again.');
+  }
+  return fail(500, 'internal_error', 'Something went wrong');
+}
+
 function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const result = schema.safeParse(body);
   if (!result.success) {
@@ -334,16 +346,7 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
       return fail(err.code === 'invalid_input' ? 400 : 502, err.code, err.message);
     }
     logError('Connecting a client failed', { err });
-    const message = err instanceof Error ? err.message : '';
-    // OMS refusals (a wrong code, an expired one) are the owner's to fix.
-    if (/code|otp|expired|invalid/i.test(message)) {
-      return fail(
-        400,
-        'sign_in_failed',
-        'That sign-in did not work. Check the code and try again.'
-      );
-    }
-    return fail(500, 'internal_error', 'Something went wrong');
+    return signInFailure(err);
   }
 }
 
@@ -538,15 +541,7 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
     if (err instanceof AuthError) return fail(401, err.code, err.message);
     if (err instanceof ValidationError) return fail(400, 'invalid_request', err.message);
     logError('Actions endpoint failed', { err });
-    const message = err instanceof Error ? err.message : '';
-    if (/code|otp|expired|invalid/i.test(message)) {
-      return fail(
-        400,
-        'sign_in_failed',
-        'That sign-in did not work. Check the code and try again.'
-      );
-    }
-    return fail(500, 'internal_error', 'Something went wrong');
+    return signInFailure(err);
   }
 }
 
@@ -612,15 +607,7 @@ export async function handleSessionApi(req: Request, env: Env, path: string): Pr
     if (err instanceof AuthError) return fail(401, err.code, err.message);
     if (err instanceof ValidationError) return fail(400, 'invalid_request', err.message);
     logError('Session endpoint failed', { err });
-    const message = err instanceof Error ? err.message : '';
-    if (/code|otp|expired|invalid/i.test(message)) {
-      return fail(
-        400,
-        'sign_in_failed',
-        'That sign-in did not work. Check the code and try again.'
-      );
-    }
-    return fail(500, 'internal_error', 'Something went wrong');
+    return signInFailure(err);
   }
 }
 

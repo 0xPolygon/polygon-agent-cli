@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod/v4';
 
-import type { LoginAction, MachineEvent, MachineState, RelayStatus } from './machine.js';
+import type {
+  LoginAction,
+  LoginContext,
+  MachineEvent,
+  MachineState,
+  RelayStatus
+} from './machine.js';
 
 import { oidcRelayUrl } from '../config';
 import { AuthPending } from './AuthPending.js';
+import { ConfirmRequest } from './ConfirmRequest.js';
 import { EmailForm } from './EmailForm.js';
 import { LinkExpired } from './LinkExpired.js';
 import { LoginShell } from './LoginShell.js';
@@ -12,6 +19,7 @@ import { LOGIN_LINE, initialState, isGoogleSignInUrl, reduce } from './machine.j
 import { MethodChoice } from './MethodChoice.js';
 import { NoSession } from './NoSession.js';
 import { OtpForm } from './OtpForm.js';
+import { isConfirmed, rememberConfirmed } from './requestSummary.js';
 import { getSessionId, isRelayReturn } from './returnUrl.js';
 import { SignedIn } from './SignedIn.js';
 import { SignInFailed } from './SignInFailed.js';
@@ -141,6 +149,11 @@ export function LoginPage() {
   const dispatch = useCallback((event: MachineEvent) => {
     setState((s) => reduce(s, event));
   }, []);
+  // Nothing is offered or followed until the owner says the request is theirs:
+  // anyone can make a sign-in link and send it.
+  const [confirmed, setConfirmed] = useState(() => isConfirmed(session));
+  const [context, setContext] = useState<LoginContext | undefined>();
+  const [loaded, setLoaded] = useState(false);
   const redirected = useRef(false);
   const postedRelayCallback = useRef(false);
 
@@ -155,7 +168,7 @@ export function LoginPage() {
   // cleared session), there is nothing to post against, so it fails fast
   // instead of posting an empty session to the relay.
   useEffect(() => {
-    if (postedRelayCallback.current || !relayReturn) return;
+    if (postedRelayCallback.current || !relayReturn || (session && !confirmed)) return;
     postedRelayCallback.current = true;
     if (!session) {
       dispatch({
@@ -179,18 +192,18 @@ export function LoginPage() {
         });
       }
     );
-  }, [session, relayReturn, dispatch]);
+  }, [session, relayReturn, confirmed, dispatch]);
 
   // Once the session is established the user should land on their dashboard
   // without another click; the success card shows briefly, then we move on.
   useEffect(() => {
-    if (state.kind !== 'success') return;
+    if (!confirmed || state.kind !== 'success') return;
     // With a funding link to offer, stay put so it can be used.
     if (state.funding) return;
     const target = dashboardUrl(state.walletAddress);
     const timer = setTimeout(() => window.location.assign(target), 1800);
     return () => clearTimeout(timer);
-  }, [state]);
+  }, [confirmed, state]);
 
   // Poll the relay for CLI-published status; redirect once when the auth url
   // arrives (a side effect the reducer deliberately does not model).
@@ -200,6 +213,8 @@ export function LoginPage() {
       () => {
         void fetchStatus(session).then((status) => {
           if (status === null) return; // transient failure; keep polling
+          setContext(status.context);
+          setLoaded(true);
           // Any other auth url goes to the reducer, which fails the sign in.
           if (
             status.status === 'auth-url' &&
@@ -214,15 +229,49 @@ export function LoginPage() {
           dispatch({ type: 'status', status });
         });
       },
-      ACTIVE_WAIT.includes(state.kind) ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      !loaded || ACTIVE_WAIT.includes(state.kind) ? ACTIVE_POLL_MS : IDLE_POLL_MS
     );
     return () => clearInterval(timer);
-  }, [session, state.kind, dispatch]);
+  }, [session, state.kind, loaded, dispatch]);
 
   if (!session) {
     return (
       <LoginShell>
         <NoSession />
+      </LoginShell>
+    );
+  }
+
+  // Finished before anyone here agreed to it: offer nothing of what it reports.
+  if (!confirmed && state.kind === 'success') {
+    return (
+      <LoginShell>
+        <LinkExpired used />
+      </LoginShell>
+    );
+  }
+
+  if (!confirmed && !TERMINAL.includes(state.kind)) {
+    return (
+      <LoginShell>
+        {loaded ? (
+          <ConfirmRequest
+            context={context}
+            onContinue={() => {
+              rememberConfirmed(session);
+              setConfirmed(true);
+            }}
+            onCancel={() => {
+              void postAction(session, { type: 'cancel' });
+              dispatch({
+                type: 'status',
+                status: { status: 'error', message: 'You cancelled it.' }
+              });
+            }}
+          />
+        ) : (
+          <Waiting text="Checking this sign in link" />
+        )}
       </LoginShell>
     );
   }

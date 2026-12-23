@@ -13,6 +13,10 @@ import { post } from './api.js';
 // holds the worker's sign-in id.
 export const WEB_SIGNIN_KEY = 'agentconnect_web_signin';
 
+// The query the visitor had on the site when they left for Google, so a link
+// they followed still opens once they're back.
+const RETURN_KEY = 'agentconnect_web_return';
+
 const SessionSchema = z.looseObject({
   wallet: z.string(),
   email: z
@@ -59,7 +63,20 @@ export async function startGoogle(): Promise<void> {
     z.looseObject({ c: z.string(), url: z.string() })
   );
   sessionStorage.setItem(WEB_SIGNIN_KEY, c);
+  // Always set, so an abandoned sign-in's link can't open after this one.
+  sessionStorage.setItem(
+    RETURN_KEY,
+    window.location.pathname === '/' ? window.location.search : ''
+  );
   window.location.assign(url);
+}
+
+/** Where to go once signed in: the site page the visitor started from. */
+export function afterSignIn(fromGoogle: boolean): string {
+  if (!fromGoogle) return `/${window.location.search}`;
+  const search = sessionStorage.getItem(RETURN_KEY) ?? '';
+  sessionStorage.removeItem(RETURN_KEY);
+  return `/${search}`;
 }
 
 /** True when this `/login` load is a Google return for a sign-in started here. */
