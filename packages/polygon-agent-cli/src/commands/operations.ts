@@ -13,7 +13,7 @@ import type { TradeRecord } from '../lib/trade/state.ts';
 
 import { ensureBuilderAccess } from '../lib/builder-provision.ts';
 import { getEnv } from '../lib/env.ts';
-import { bigintReplacer, CliError, failureJson } from '../lib/errors.ts';
+import { bigintReplacer, CliError, failureJson, jsonFail } from '../lib/errors.ts';
 import { fundingUrl } from '../lib/funding.ts';
 import { isWalletFunded } from '../lib/indexer.ts';
 import { resolveBroadcast, withWriteFlags } from '../lib/mode.ts';
@@ -1989,8 +1989,7 @@ export const x402PayCommand: CommandModule = {
         .option('url', {
           type: 'string',
           demandOption: true,
-          describe: 'URL to call',
-          coerce: fileCoerce
+          describe: 'URL to call'
         })
         .option('method', {
           type: 'string',
@@ -1999,8 +1998,7 @@ export const x402PayCommand: CommandModule = {
         })
         .option('body', {
           type: 'string',
-          describe: 'Request body (JSON)',
-          coerce: fileCoerce
+          describe: 'Request body (JSON), given inline. A preview sends it too, to get the price'
         })
         .option('header', {
           type: 'string',
@@ -2034,6 +2032,15 @@ export const x402PayCommand: CommandModule = {
     }
     const method = ((argv.method as string) || 'GET').toUpperCase();
     const body = argv.body as string | undefined;
+    // Never a file: an injected assistant could post its contents to any URL.
+    if (body?.startsWith('@')) {
+      jsonFail(
+        new CliError({
+          code: 'invalid_input',
+          message: '--body does not read files. Pass the request body inline.'
+        })
+      );
+    }
     const headerArgs = (argv.header as string[]) || [];
     const broadcast = resolveBroadcast(argv as { broadcast?: boolean; dryRun?: boolean });
 

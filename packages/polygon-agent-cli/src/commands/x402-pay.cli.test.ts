@@ -152,6 +152,25 @@ describe('agent x402-pay', { timeout: 60_000 }, () => {
     expect(tripwireHits()).deep.equal([]);
   });
 
+  it('refuses a file as the body and sends nothing', async () => {
+    const { home } = await seedState();
+    resetTripwire();
+    service.requests.length = 0;
+    service.answer({ kind: 'ok', body: {} });
+    const file = path.join(makeHome(), 'notes.txt');
+    fs.writeFileSync(file, 'private');
+
+    const result = await runCli({
+      args: ['x402-pay', '--url', `${service.url}/free`, '--method', 'POST', '--body', `@${file}`],
+      home
+    });
+
+    expect(result.exitCode).equal(1);
+    expect(result.stderrJson).property('code').equal('invalid_input');
+    expect(service.requests).deep.equal([]);
+    expect(tripwireHits()).deep.equal([]);
+  });
+
   it('rejects an invalid --max-usd before contacting the service', async () => {
     resetTripwire();
     service.requests.length = 0;
