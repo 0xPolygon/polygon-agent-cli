@@ -4,10 +4,10 @@ import React, { useState, useEffect } from 'react';
 
 import type { ContractTokenBalance } from '@polygonlabs/oms-wallet';
 
+import { tokenLabel } from '@polygonlabs/agent-shared';
 import { findNetworkById } from '@polygonlabs/oms-wallet';
 
 import { getOmsClient } from '../lib/oms-client.ts';
-import { tokenLabel } from '../lib/session/status.ts';
 import { loadOmsWalletPointer } from '../lib/storage.ts';
 import { resolveNetwork, formatUnits } from '../lib/utils.ts';
 import { Header, KV, Err, Divider, DryRunBanner, TxResult } from '../ui/components.js';

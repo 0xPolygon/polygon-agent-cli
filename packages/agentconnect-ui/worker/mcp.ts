@@ -12,6 +12,9 @@
 import { formatUnits } from 'viem';
 import { z } from 'zod/v4';
 
+import type { BalancesResult } from '@polygonlabs/oms-wallet';
+
+import { tokenLabel } from '@polygonlabs/agent-shared';
 import {
   EthereumPrivateKeyCredentialSigner,
   findNetworkById,
@@ -87,7 +90,11 @@ const TOOLS = [
               symbol: { type: 'string' },
               chain: { type: 'string' },
               amount: { type: 'string' },
-              usd: { type: 'number' }
+              usd: { type: 'number' },
+              unverified: {
+                type: 'boolean',
+                description: 'True when the token is not on the reviewed list: anyone can send one.'
+              }
             },
             required: ['name', 'usd']
           }
@@ -412,6 +419,29 @@ const toolText = (value: unknown, isError = false) => ({
   ...(!isError && typeof value === 'object' && value ? { structuredContent: value } : {})
 });
 
+/** What a wallet holds, most valuable first. A token's own name is passed on only if it's reviewed. */
+export function holdingsFrom(res: Pick<BalancesResult, 'nativeBalances' | 'balances'>) {
+  const rows = [...res.nativeBalances, ...res.balances]
+    .map((b) => {
+      const info = 'contractInfo' in b ? b.contractInfo : undefined;
+      const symbol = info?.symbol ?? ('symbol' in b ? b.symbol : undefined);
+      const name = info?.name ?? ('name' in b ? b.name : undefined);
+      const label = b.contractAddress
+        ? tokenLabel({ chainId: b.chainId, address: b.contractAddress, symbol, name })
+        : { symbol: symbol ?? 'Token', name };
+      return {
+        ...label,
+        name: label.name ?? label.symbol,
+        chain: chainLabel(b.chainId),
+        amount: formatUnits(BigInt(b.balance), info?.decimals ?? 18),
+        usd: Math.round(Number(b.balanceUSD ?? 0) * 100) / 100
+      };
+    })
+    .filter((r) => r.usd > 0)
+    .sort((a, b) => b.usd - a.usd);
+  return { totalUsd: Math.round(rows.reduce((t, r) => t + r.usd, 0) * 100) / 100, holdings: rows };
+}
+
 // What the wallet holds on every chain it's on, through the OMS indexer (no
 // sign-in needed; the signer is a throwaway), valued in US dollars.
 async function walletHoldings(env: Env, wallet: string) {
@@ -432,22 +462,7 @@ async function walletHoldings(env: Env, wallet: string) {
     logError('Reading balances from the indexer failed', { err });
     return null;
   }
-  const rows = [...res.nativeBalances, ...res.balances]
-    .map((b) => {
-      const info = 'contractInfo' in b ? b.contractInfo : undefined;
-      const symbol = info?.symbol ?? ('symbol' in b ? b.symbol : undefined) ?? 'Token';
-      const decimals = info?.decimals ?? 18;
-      return {
-        name: info?.name ?? ('name' in b ? b.name : undefined) ?? symbol,
-        symbol,
-        chain: chainLabel(b.chainId),
-        amount: formatUnits(BigInt(b.balance), decimals),
-        usd: Math.round(Number(b.balanceUSD ?? 0) * 100) / 100
-      };
-    })
-    .filter((r) => r.usd > 0)
-    .sort((a, b) => b.usd - a.usd);
-  return { totalUsd: Math.round(rows.reduce((t, r) => t + r.usd, 0) * 100) / 100, holdings: rows };
+  return holdingsFrom(res);
 }
 
 // Arguments as the tools document them (snake_case), as the key takes them.

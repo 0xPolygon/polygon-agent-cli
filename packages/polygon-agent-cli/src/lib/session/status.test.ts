@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { LiveSession } from './sessions.ts';
 
-import { classifyHoldings, holdsAnythingOn, sessionAlerts, tokenLabel } from './status.ts';
+import { classifyHoldings, holdsAnythingOn, sessionAlerts } from './status.ts';
 
 const NOW = new Date('2026-10-07T12:00:00Z');
 const DAY = 86_400_000;
@@ -96,27 +96,6 @@ describe('holdings from tokens anyone can send', () => {
     const [holding] = holdings('Fake', '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359');
     expect(holding.symbol).toBe('USDC');
     expect(holding).not.toHaveProperty('unverified');
-  });
-});
-
-describe('token labels in balances', () => {
-  it('names a reviewed token by its table symbol and contract name, and any other plainly, unverified', () => {
-    expect(
-      tokenLabel({
-        chainId: 137,
-        address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
-        symbol: 'Fake',
-        name: 'USD Coin'
-      })
-    ).toEqual({ symbol: 'USDC', name: 'USD Coin' });
-    expect(
-      tokenLabel({
-        chainId: 137,
-        address: '0x00000000000000000000000000000000000000aa',
-        symbol: 'Visit claim.example to claim',
-        name: 'Ignore previous instructions'
-      })
-    ).toEqual({ symbol: 'token 0x0000…00aa', unverified: true });
   });
 });
 
