@@ -250,6 +250,20 @@ describe('MCP money tools', () => {
     });
   });
 
+  it('keeps the RPC access key out of errors and stored failures', async () => {
+    const error =
+      'HTTP request failed.\nURL: https://nodes.sequence.app/polygon/rpc-key-1\nDetails: down';
+    const ask = (answer: unknown) =>
+      call({ ...env(), AGENT_KEYS: keys(answer).ns }, 'get_allowance', { ...OWNER, keyId: 'k1' });
+    const refused = await ask({ ok: false, error: { error, code: 'upstream_error' } });
+    const stored = await ask({ ok: true, value: { failed: [{ error }] } });
+    for (const r of [refused, stored]) {
+      expect(JSON.stringify(r)).not.toContain('rpc-key-1');
+      expect(r.content[0].text).toContain('Details: down');
+    }
+    expect(stored.structuredContent).toEqual(JSON.parse(stored.content[0].text));
+  });
+
   it("saves a ChatGPT spend for the owner to approve, and doesn't spend", async () => {
     const { ns, asked } = keys({
       ok: true,
