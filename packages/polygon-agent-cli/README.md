@@ -281,7 +281,7 @@ No environment variables are required. The CLI ships a default OMS Builder publi
 ## Security
 
 - **No keys to manage.** The embedded wallet is unlocked by signing in (emailed code, or Google or email on the login page); no private keys are exposed to the agent's context. Credentials are stored encrypted in `~/.polygon-agent/`.
-- **Spending is capped.** In session mode the agent spends only within the allowance the owner approved. Raising it, withdrawing to an outside address, or managing access needs a new sign-in.
+- **Spending is capped.** In session mode the agent spends only within the allowance the owner approved. Raising it, withdrawing to an outside address, or managing access needs a new sign-in. Polymarket trades are the exception: they use the money already in the Polymarket account, which the allowance doesn't limit.
 - **Sessions expire.** An allowance lasts its period (30 days by default); an owner sign-in lasts about a week. Then re-run `wallet login`.
 
 ---

@@ -11,7 +11,7 @@ import { resolveProjectAccessKey, storageRoot } from './storage.ts';
 
 // The folders holding wallet keys: this install's state, and a global
 // install's. Their files are never read into an argument (an injected
-// assistant could otherwise post them anywhere with x402-pay --body @file).
+// assistant could otherwise read them out through a command's arguments).
 // Folders are compared by device and inode, not by name, so a different
 // spelling (a case-insensitive filesystem, a symlinked folder) can't slip by.
 function inStateFolder(file: string): boolean {

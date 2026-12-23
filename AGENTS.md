@@ -68,7 +68,8 @@ Vitest, per package. Tiers, layout and conventions are in `TESTING.md`.
   `packages/polygon-agent-cli/src/commands/wallet.ts` and `src/lib/browser-login.ts`.
 - The default is a session-mode connection: the owner signs in once to approve a limited allowance
   for the install's own key, then the owner sign-in is revoked, so a stolen install can spend only
-  what that allowance covers. A full owner session is the exception and is opt-in.
+  what that allowance covers, plus trade with any money in its Polymarket account. A full owner
+  session is the exception and is opt-in.
 - Each sign-in method has its own wallet: the wallet provider gives a Google sign-in and an email
   sign-in different wallets, even for the same person, and the dashboard shows the wallet of the
   method used. Don't assume one owner means one wallet.
