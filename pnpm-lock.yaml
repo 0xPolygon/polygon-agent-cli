@@ -9,6 +9,7 @@ overrides:
   '@noble/hashes': 1.8.0
   slow-redact: 0.3.1
   axios@^1: ^1.20.0
+  es-toolkit@^1: ^1.53.2
   js-yaml@^4: ^4.3.2
   markdown-it@^14: ^14.3.3
   semver@^7: ^7.8.6
@@ -4137,14 +4138,8 @@ packages:
     resolution: {integrity: sha512-yPDz7wqpg1/mmHLmS3tcfTfbw5f1eryXvyghYBffGdERwe+mV7ZcWzTR8LR17Kvqt3qfPurjlonmnq3MKXIOXw==}
     engines: {node: '>= 0.4'}
 
-  es-toolkit@1.33.0:
-    resolution: {integrity: sha512-X13Q/ZSc+vsO1q600bvNK4bxgXMkHcf//RxCmYDaRY5DAcT+eoXjY5hoAPGMdRnWQjvyLEcyauG3b6hz76LNqg==}
-
-  es-toolkit@1.44.0:
-    resolution: {integrity: sha512-6penXeZalaV88MM3cGkFZZfOoLGWshWWfdy0tWw/RlVVyhvMaWSBTOvXNeiW3e5FwdS5ePW0LGEu17zT139ktg==}
-
-  es-toolkit@1.45.1:
-    resolution: {integrity: sha512-/jhoOj/Fx+A+IIyDNOvO3TItGmlMKhtX8ISAHKE90c4b/k1tqaqEZ+uUqfpU8DMnW5cgNJv606zS55jGvza0Xw==}
+  es-toolkit@1.53.2:
+    resolution: {integrity: sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g==}
 
   es6-promise@4.2.8:
     resolution: {integrity: sha512-HJDGx5daxeIvxdBxvG2cb9g4tEvwIk3i8+nhX0yGrYmZUzbkdg8QbDevheDB8gd0//uPj4c1EQua8Q+MViT0/w==}
@@ -9925,7 +9920,7 @@ snapshots:
       '@walletconnect/types': 2.23.7
       '@walletconnect/utils': 2.23.7(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/window-getters': 1.0.1
-      es-toolkit: 1.44.0
+      es-toolkit: 1.53.2
       events: 3.3.0
       uint8arrays: 3.1.1
     transitivePeerDependencies:
@@ -9969,7 +9964,7 @@ snapshots:
       '@walletconnect/types': 2.25.0
       '@walletconnect/utils': 2.25.0(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/window-getters': 1.0.1
-      es-toolkit: 1.45.1
+      es-toolkit: 1.53.2
       events: 3.3.0
       uint8arrays: 3.1.1
     transitivePeerDependencies:
@@ -10280,7 +10275,7 @@ snapshots:
       '@walletconnect/sign-client': 2.23.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.7)
       '@walletconnect/types': 2.23.7
       '@walletconnect/utils': 2.23.7(typescript@5.9.3)(zod@4.6.7)
-      es-toolkit: 1.44.0
+      es-toolkit: 1.53.2
       events: 3.3.0
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -10320,7 +10315,7 @@ snapshots:
       '@walletconnect/sign-client': 2.25.0(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.6.7)
       '@walletconnect/types': 2.25.0
       '@walletconnect/utils': 2.25.0(typescript@5.9.3)(zod@4.6.7)
-      es-toolkit: 1.45.1
+      es-toolkit: 1.53.2
       events: 3.3.0
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -11189,11 +11184,7 @@ snapshots:
       is-date-object: 1.1.0
       is-symbol: 1.1.1
 
-  es-toolkit@1.33.0: {}
-
-  es-toolkit@1.44.0: {}
-
-  es-toolkit@1.45.1: {}
+  es-toolkit@1.53.2: {}
 
   es6-promise@4.2.8: {}
 
@@ -11814,7 +11805,7 @@ snapshots:
       cli-cursor: 4.0.0
       cli-truncate: 4.0.0
       code-excerpt: 4.0.0
-      es-toolkit: 1.33.0
+      es-toolkit: 1.53.2
       indent-string: 5.0.0
       is-in-ci: 1.0.0
       patch-console: 2.0.0
