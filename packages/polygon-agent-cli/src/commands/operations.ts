@@ -7,6 +7,7 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddress } from 'viem';
 import type { TrailsApi } from '@0xtrails/api';
 import type { ContractTokenBalance } from '@polygonlabs/oms-wallet';
 
+import { tokenLabel } from '@polygonlabs/agent-shared';
 import { findNetworkById } from '@polygonlabs/oms-wallet';
 
 import type { TradeRecord } from '../lib/trade/state.ts';
@@ -19,7 +20,6 @@ import { isWalletFunded } from '../lib/indexer.ts';
 import { resolveBroadcast, withWriteFlags } from '../lib/mode.ts';
 import { getOmsClient } from '../lib/oms-client.ts';
 import { checkSessionSpend } from '../lib/session/run-tx.ts';
-import { tokenLabel } from '../lib/session/status.ts';
 import { findSupportedToken } from '../lib/session/tokens.ts';
 import { listTransfers } from '../lib/session/transfer.ts';
 import {
