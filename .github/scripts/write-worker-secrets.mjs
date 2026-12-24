@@ -3,7 +3,15 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const keys = ['AGENT_CERT_SECRET', 'CREDENTIALS_KEY', 'INDEXER_ACCESS_KEY', 'TRAILS_API_KEY'];
+const keys = [
+  'AGENT_CERT_SECRET',
+  'CREDENTIALS_KEY',
+  'INDEXER_ACCESS_KEY',
+  'TRAILS_API_KEY',
+  'VGS_VAULT_ID',
+  'VGS_CLIENT_ID',
+  'VGS_CLIENT_SECRET'
+];
 
 const runnerTemp = process.env.RUNNER_TEMP;
 if (!runnerTemp) {
