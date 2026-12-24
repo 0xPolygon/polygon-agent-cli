@@ -354,6 +354,12 @@ describe('MCP malformed messages', () => {
     expect(body).toMatchObject({ id: null, error: { code: -32600 } });
   });
 
+  it('refuses a batch that is too long', async () => {
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+    const { status } = await rpc(env(), Array.from({ length: 11 }, () => ping) as never);
+    expect(status).toBe(400);
+  });
+
   it('answers only the bad entry of a batch with an error', async () => {
     const { status, body } = await rpc(env(), [
       { jsonrpc: '2.0', id: 1, method: 'ping' },

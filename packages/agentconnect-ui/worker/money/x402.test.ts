@@ -55,13 +55,21 @@ describe('checkUrl', () => {
       'http://api.example.com',
       'https://localhost/x',
       'https://10.0.0.1/',
+      'https://8.8.8.8/',
+      'https://0x7f000001/',
+      'https://[::1]/',
+      'https://app.localhost/',
       'nope'
     ]) {
       expect(() => checkUrl(bad, [])).toThrow(MoneyError);
     }
-    expect(() =>
-      checkUrl('https://agents.polygon.technology/mcp', ['agents.polygon.technology'])
-    ).toThrow(MoneyError);
+    // A name that only starts like a private address is a name.
+    expect(checkUrl('https://10.example.com/', []).hostname).toBe('10.example.com');
+    const own = ['own.example'];
+    for (const bad of ['own.example', 'api.own.example', 'own.example.', 'OWN.example']) {
+      expect(() => checkUrl(`https://${bad}/`, own)).toThrow(MoneyError);
+    }
+    expect(checkUrl('https://notown.example/', own).hostname).toBe('notown.example');
   });
 });
 
@@ -72,6 +80,7 @@ describe('payAndFetch', () => {
       ...fake.deps,
       signerKey: async () => `0x${'11'.repeat(32)}`,
       x402: { pending: async () => [], putPending: async () => undefined },
+      requireOpen: async () => {},
       signerBalance: async () => 0n,
       fetch: (async () =>
         responses.shift() ?? new Response('gone', { status: 500 })) as typeof fetch
@@ -178,6 +187,43 @@ describe('payAndFetch', () => {
         message: expect.stringContaining('valid for Infinity s')
       });
     }
+  });
+
+  it('sends a payment only while the connection is open', async () => {
+    const payable = { ...req(), extra: { name: 'USD Coin', version: '2' } };
+    const pay = async (requireOpen: () => Promise<void>) => {
+      const d = deps([offering([payable]), offering([payable]), new Response('data')]);
+      const answer = d.fetch as typeof fetch;
+      let requests = 0;
+      const outcome = await payAndFetch(
+        { url: 'https://api.example.com/search', maxUsd: 1 },
+        {
+          ...d,
+          requireOpen,
+          // The payment's validity is stamped with the real clock.
+          now: () => new Date(),
+          signerBalance: async () => 10_000n,
+          fetch: (...args) => {
+            requests += 1;
+            return answer(...args);
+          }
+        },
+        []
+      ).catch((error: MoneyError) => error);
+      return { outcome, requests };
+    };
+    // The price is asked for twice; the third request carries the payment.
+    expect(await pay(async () => {})).toMatchObject({ requests: 3, outcome: { paidUsd: 0.01 } });
+    const ended = await pay(async () => {
+      throw new Error('disconnected');
+    });
+    expect(ended).toMatchObject({
+      requests: 2,
+      outcome: {
+        message: expect.stringContaining('disconnected'),
+        details: { paymentUncertain: false }
+      }
+    });
   });
 
   it('needs a max_usd', async () => {

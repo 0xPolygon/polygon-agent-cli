@@ -69,6 +69,9 @@ type SecureClient = any;
 
 export interface PolymarketDeps {
   store: PolymarketStore;
+  // Throws once the connection has ended or its allowance has expired: checked
+  // right before an order is placed.
+  requireOpen: () => Promise<void>;
   walletAddress: `0x${string}`;
   // The owner's location as Cloudflare saw their browser when they connected.
   ownerRegion: { country: string | null; region: string | null };
@@ -1377,6 +1380,7 @@ export async function pmBuy(
   if (p.limitPrice !== undefined) {
     const size = floor2(Number(usd) / p.limitPrice);
     if (!(size > 0)) throw invalid(`$${usd} buys no whole 0.01 share at ${p.limitPrice}.`);
+    await deps.requireOpen();
     const res = await guarded(sdk, () =>
       client.placeLimitOrder({
         assetId: r.assetId,
@@ -1406,6 +1410,7 @@ export async function pmBuy(
       { details: { estimatedPrice: est, maxPrice: p.maxPrice } }
     );
   }
+  await deps.requireOpen();
   const res = await guarded(sdk, () =>
     client.placeMarketOrder({
       assetId: r.assetId,
@@ -1504,6 +1509,7 @@ export async function pmSell(
     shares
   };
   if (p.limitPrice !== undefined) {
+    await deps.requireOpen();
     const res = await guarded(sdk, () =>
       client.placeLimitOrder({
         assetId: r.assetId,
@@ -1531,6 +1537,7 @@ export async function pmSell(
       { details: { estimatedPrice: est, minPrice: p.minPrice } }
     );
   }
+  await deps.requireOpen();
   const res = await guarded(sdk, () =>
     client.placeMarketOrder({
       assetId: r.assetId,

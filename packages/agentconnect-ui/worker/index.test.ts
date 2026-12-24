@@ -339,14 +339,14 @@ describe('connecting an agent (consent)', () => {
   });
 
   // A stand-in for the connections' Durable Objects: records what each was asked.
-  const agentKeys = () => {
+  const agentKeys = (answer: object = { ok: true, value: { revoked: true } }) => {
     const asked: { name: string; body: unknown }[] = [];
     const ns = {
       idFromName: (name: string) => name,
       get: (name: string) => ({
         fetch: async (_url: string, init: { body: string }) => {
           asked.push({ name, body: JSON.parse(init.body) });
-          return Response.json({ ok: true, value: { revoked: true } });
+          return Response.json(answer);
         }
       })
     } as unknown as DurableObjectNamespace;
@@ -411,31 +411,49 @@ describe('connecting an agent (consent)', () => {
     expect(await res.json()).toHaveProperty('spending');
   });
 
-  it("revokes a connection's key when the owner disconnects it", async () => {
-    const { e, revoked } = setup();
-    const keys = agentKeys();
-    e.AGENT_KEYS = keys.ns;
-    const provider = e.OAUTH_PROVIDER as unknown as {
-      listUserGrants: (u: string) => Promise<{ items: { id: string; metadata: unknown }[] }>;
-    };
-    const list = provider.listUserGrants.bind(provider);
-    provider.listUserGrants = async (u) => {
-      const page = await list(u);
-      return {
-        items: page.items.map((g) => (g.id === 'g1' ? { ...g, metadata: { keyId: 'k1' } } : g))
+  describe('disconnecting an app that has a key', () => {
+    const disconnect = async (keys?: DurableObjectNamespace) => {
+      const { e, revoked } = setup();
+      e.AGENT_KEYS = keys;
+      const provider = e.OAUTH_PROVIDER as unknown as {
+        listUserGrants: (u: string) => Promise<{ items: { id: string; metadata: unknown }[] }>;
       };
+      const list = provider.listUserGrants.bind(provider);
+      provider.listUserGrants = async (u) => {
+        const page = await list(u);
+        return {
+          items: page.items.map((g) => (g.id === 'g1' ? { ...g, metadata: { keyId: 'k1' } } : g))
+        };
+      };
+      const res = await handleAgentsApi(
+        new Request(`${ORIGIN}/api/agents/g1`, {
+          method: 'DELETE',
+          headers: { Cookie: await cookie(), Origin: ORIGIN }
+        }),
+        e,
+        '/api/agents/g1'
+      );
+      return { status: res.status, revoked };
     };
-    const res = await handleAgentsApi(
-      new Request(`${ORIGIN}/api/agents/g1`, {
-        method: 'DELETE',
-        headers: { Cookie: await cookie(), Origin: ORIGIN }
-      }),
-      e,
-      '/api/agents/g1'
-    );
-    expect(res.status).toBe(200);
-    expect(keys.asked).toEqual([{ name: 'k1', body: { op: 'revoke', wallet: WALLET } }]);
-    expect(revoked).toEqual([['g1', WALLET]]);
+
+    it('revokes the key and the grant', async () => {
+      const keys = agentKeys();
+      expect(await disconnect(keys.ns)).toEqual({ status: 200, revoked: [['g1', WALLET]] });
+      expect(keys.asked).toEqual([{ name: 'k1', body: { op: 'revoke', wallet: WALLET } }]);
+    });
+
+    it('keeps the app listed when its key could not be revoked', async () => {
+      const failed = { ok: false, error: { code: 'upstream_error', error: 'down' } };
+      expect(await disconnect(agentKeys(failed).ns)).toEqual({ status: 500, revoked: [] });
+      expect(await disconnect(undefined)).toEqual({ status: 500, revoked: [] });
+      const refused = { ok: true, value: { revoked: false } };
+      expect(await disconnect(agentKeys(refused).ns)).toEqual({ status: 500, revoked: [] });
+    });
+
+    it('finishes a disconnect whose key is already gone', async () => {
+      const gone = { ok: false, error: { code: 'not_connected', error: 'gone' } };
+      expect(await disconnect(agentKeys(gone).ns)).toMatchObject({ status: 200 });
+    });
   });
 
   it('lists connected agents for the signed-in owner, newest first, and disconnects one', async () => {
