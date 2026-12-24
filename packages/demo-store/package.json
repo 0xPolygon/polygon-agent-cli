@@ -1,0 +1,22 @@
+{
+  "name": "@polygonlabs/demo-store",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fernway, a fictional public test store (Cloudflare Worker) that takes card payments through the Checkout.com sandbox.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20240712.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.0.0",
+    "wrangler": "^4.154.0"
+  }
+}
