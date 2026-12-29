@@ -2,6 +2,8 @@
 // straight to the internet; once the worker sets a payment route, the
 // session's allowed hosts go through the VGS reveal session's proxy instead,
 // so the browser never changes proxy and keeps its tab, cookies and IP.
+// The payment hosts are refused outright until then, so card data can't reach
+// them any other way.
 //
 // It refuses private, loopback and link-local addresses, in any notation, so a page can't reach the
 // container's control API or anything else inside it.
@@ -32,6 +34,7 @@ export function pemCertificates(bundle: string): string[] {
 }
 
 const MAX_ROUTE_HOSTS = 20;
+const MAX_BLOCKED_HOSTS = 100;
 const HOST_NAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
@@ -108,6 +111,8 @@ export class RouteProxy {
   readonly #tunnels = new Set<Duplex>();
   // Open direct tunnels by target host, so a route set later can cut them.
   readonly #direct = new Map<Duplex, string>();
+  // Payment hosts: refused unless the route covers them, never direct.
+  #paymentHosts = new Set<string>();
 
   /**
    * `allowPrivate` and `plainProxy` are for tests only, where the fake store
@@ -204,6 +209,24 @@ export class RouteProxy {
     }
   }
 
+  /**
+   * Sets the hosts that only go through VGS: refused while no route covers
+   * them, so the page can't send card data to them direct. Replaces the set;
+   * an empty list clears it. Direct tunnels already open to them are cut.
+   */
+  setPaymentHosts(hosts: string[]): void {
+    if (hosts.length > MAX_BLOCKED_HOSTS) {
+      throw new RouteError(`At most ${MAX_BLOCKED_HOSTS} payment hosts`);
+    }
+    if (!hosts.every((h) => HOST_NAME.test(h))) {
+      throw new RouteError('A payment host is not a valid host name');
+    }
+    this.#paymentHosts = new Set(hosts.map((h) => h.toLowerCase()));
+    for (const [sock, host] of this.#direct) {
+      if (this.#paymentHosts.has(host)) sock.destroy();
+    }
+  }
+
   /** Whether a host currently goes through VGS. */
   routes(host: string): boolean {
     return !!this.#route?.hosts.has(host.toLowerCase());
@@ -276,6 +299,8 @@ export class RouteProxy {
     try {
       if (route?.hosts.has(t.host)) {
         upstream = await this.#viaVgs(route, t.host, t.port);
+      } else if (this.#paymentHosts.has(t.host)) {
+        return refuse(403);
       } else {
         const ip = await this.#publicAddress(t.host);
         if (!ip) return refuse(403);
@@ -305,8 +330,8 @@ export class RouteProxy {
     client.pipe(upstream).pipe(client);
   }
 
-  // Plain http:// requests. A payment host over plain http is refused:
-  // session aliases only ever travel over TLS.
+  // Plain http:// requests. A payment host over plain http is refused, routed
+  // or not: session aliases only ever travel over TLS.
   async #plain(req: http.IncomingMessage, res: http.ServerResponse) {
     let url: URL;
     try {
@@ -321,7 +346,8 @@ export class RouteProxy {
     }
     // URL keeps the brackets on IPv6 literals.
     const host = url.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
-    const ip = this.routes(host) ? null : await this.#publicAddress(host);
+    const ip =
+      this.routes(host) || this.#paymentHosts.has(host) ? null : await this.#publicAddress(host);
     if (!ip) {
       res.writeHead(403).end();
       return;

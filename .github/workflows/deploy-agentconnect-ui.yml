@@ -80,6 +80,9 @@ jobs:
           VGS_VAULT_ID: ${{ secrets.VGS_VAULT_ID }}
           VGS_CLIENT_ID: ${{ secrets.VGS_CLIENT_ID }}
           VGS_CLIENT_SECRET: ${{ secrets.VGS_CLIENT_SECRET }}
+          # The hand-vaulted card's aliases and the stores it may be used at (worker/browser-pay-config.ts).
+          VGS_DEMO_CARD: ${{ secrets.VGS_DEMO_CARD }}
+          VGS_DEMO_STORES: ${{ secrets.VGS_DEMO_STORES }}
 
       - name: Deploy to staging
         run: pnpm exec wrangler deploy --env staging --secrets-file "$RUNNER_TEMP/worker-secrets.json"

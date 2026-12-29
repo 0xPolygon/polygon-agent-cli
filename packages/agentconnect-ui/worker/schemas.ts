@@ -126,6 +126,8 @@ const MONEY_CODES = [
   'upstream_unavailable',
   'upstream_error',
   'rate_limited',
+  'payment_unconfirmed',
+  'payment_failed',
   'region_blocked',
   'region_close_only',
   'not_set_up',
@@ -195,6 +197,23 @@ const spends = {
     chain: optString
   }
 };
+
+// An owner-approved card payment in a browser checkout (worker/browser-pay.ts):
+// only ever proposed by the worker, never asked for directly.
+const browserPay = z.looseObject({
+  op: z.literal('browser_pay'),
+  checkoutId: z.string(),
+  browserId: z.string(),
+  origin: z.string(),
+  url: z.string(),
+  totalMinor: z.number().int().positive(),
+  currency: z.string(),
+  description: z.string(),
+  summary: z.string(),
+  storeName: z.string(),
+  paymentHosts: z.array(z.string()),
+  card: z.looseObject({ brand: z.string(), last4: z.string() })
+});
 
 const spendRequest = z.discriminatedUnion('op', [
   z.looseObject(spends.send),
@@ -276,7 +295,11 @@ export const AgentKeyRequest = z.discriminatedUnion('op', [
       .optional()
   }),
   forWallet({ op: z.literal('revoke') }),
-  forWallet({ op: z.literal('propose'), appName: z.string(), request: spendRequest }),
+  forWallet({
+    op: z.literal('propose'),
+    appName: z.string(),
+    request: z.discriminatedUnion('op', [...spendRequest.options, browserPay])
+  }),
   forWallet({
     op: z.literal('propose_bundle'),
     appName: z.string(),
