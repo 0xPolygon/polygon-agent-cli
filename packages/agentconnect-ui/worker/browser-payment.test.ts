@@ -458,7 +458,8 @@ describe('asking to pay', () => {
         summary: 'Order summary | Total $36.50',
         storeName: 'Shop',
         paymentHosts: ['pay.example.com'],
-        card: { brand: 'Mastercard', last4: '4574' }
+        card: { brand: 'Mastercard', last4: '4574' },
+        cvcRequired: false
       }
     ]);
     // Asking again, even with another total, gives the same approval.
@@ -1091,6 +1092,55 @@ describe('paying with a saved card', () => {
     expect(await t.checkouts.status(id, null)).toMatchObject({
       status: 'failed',
       reason: 'card_removed'
+    });
+  });
+
+  describe('a store that needs a security code', () => {
+    const needsCvc = config(CARD, { ...STORE, cvcRequired: true });
+    const withCvc = async () => {
+      const saved = savedCards([SAVED]);
+      await saved.ready;
+      return setup({ cards: saved, config: needsCvc });
+    };
+
+    it('asks the owner for the code at approval instead of refusing, when the card is saved', async () => {
+      const t = await withCvc();
+      const { request } = await t.awaiting();
+      expect(request).toMatchObject({ card: { id: 'card_saved' }, cvcRequired: true });
+      expect(request.cvc).toBeUndefined();
+    });
+
+    it('puts the code typed for this approval in the session, and nothing from the card', async () => {
+      const t = await withCvc();
+      t.s.afterPay = THANKS;
+      const { request } = await t.awaiting();
+      const at = new Date(t.clock() - 60_000).toISOString();
+      await t.checkouts.payApproved({ ...request, cvc: { alias: 'tok_typed', at } }, 'a1');
+      expect(t.v.s.created[0]?.cards[0]?.cvc).toEqual({ alias: 'tok_typed', storage: 'VOLATILE' });
+    });
+
+    it('does not pay with a code older than VGS keeps it, and sends no card', async () => {
+      const t = await withCvc();
+      const { id, request } = await t.awaiting();
+      const at = new Date(t.clock() - 56 * 60_000).toISOString();
+      await expect(
+        t.checkouts.payApproved({ ...request, cvc: { alias: 'tok_typed', at } }, 'a1')
+      ).rejects.toMatchObject({ code: 'payment_failed' });
+      expect(t.v.s.created).toEqual([]);
+      expect(await t.checkouts.status(id, null)).toMatchObject({
+        status: 'failed',
+        reason: 'card_cvc_expired'
+      });
+    });
+
+    it('does not pay on an approval made without the code the store now needs', async () => {
+      const t = await withCvc();
+      const { id, request } = await t.awaiting();
+      await expect(
+        t.checkouts.payApproved({ ...request, cvcRequired: false }, 'a1')
+      ).rejects.toMatchObject({ code: 'payment_failed' });
+      expect(t.v.s.created).toEqual([]);
+      expect(await t.checkouts.status(id, null)).toMatchObject({ reason: 'page_changed' });
     });
   });
 });
