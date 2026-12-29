@@ -46,7 +46,7 @@ function setup(client: Partial<RemoteAccessClient> = {}) {
         new Request('https://agent-key/', { method: 'POST', body: JSON.stringify(req) })
       )
     ).json()) as KeyResponse;
-  return { storage, ask, calls };
+  return { storage, key, ask, calls };
 }
 
 describe('AgentKey', () => {
@@ -159,6 +159,90 @@ describe('AgentKey', () => {
     expect(await second.ask({ op: 'revoke', wallet: WALLET })).toMatchObject({
       value: { revoked: true }
     });
+  });
+
+  it('revokes the key at once while another request runs, and clears it afterwards', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { storage, key, ask, calls } = setup({
+      listSessions: async () => {
+        await gate;
+        return [];
+      }
+    });
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const plan = planToJson(
+      buildPlan({ allowanceUsd: 100, days: 30, heldChainIds: [], prices: PRICES, now: START })
+    );
+    const running = ask({ op: 'approve', wallet: WALLET, plan, approved: [] });
+    const waiting = ask({
+      op: 'owner_seen',
+      wallet: WALLET,
+      region: { country: 'CA', region: null }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await ask({ op: 'revoke', wallet: WALLET })).toEqual({
+      ok: true,
+      value: { revoked: true }
+    });
+    expect(calls).toEqual(['register', 'revoke']);
+    release();
+    await running;
+    // Queued before the revoke, but not run yet: refused.
+    expect(await waiting).toMatchObject({ ok: false, error: { code: 'not_connected' } });
+    await key.idle();
+    expect(storage.data.size).toBe(0);
+  });
+
+  it('refuses to spend once a revoke was asked for, even if the wallet service refused it', async () => {
+    const { ask } = setup({
+      revokeCredential: async () => {
+        throw httpError(500);
+      }
+    });
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    expect(await ask({ op: 'revoke', wallet: WALLET })).toMatchObject({
+      value: { revoked: false }
+    });
+    expect(await ask({ op: 'status', wallet: WALLET })).toMatchObject({
+      ok: false,
+      error: { code: 'not_connected' }
+    });
+  });
+
+  it('refuses Polymarket trades once the allowance has ended', async () => {
+    const { storage, ask } = setup();
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const plan = planToJson(
+      buildPlan({ allowanceUsd: 100, days: 30, heldChainIds: [], prices: PRICES, now: START })
+    );
+    await storage.put('approved', {
+      plan: { ...plan, expiresAt: START.toISOString() },
+      approvedAt: START.toISOString()
+    });
+    const trade = { op: 'pm_sell', market: 'm', outcome: 'Yes', shares: 'all' };
+    const expired = { ok: false, error: { code: 'session_expired' } };
+    expect(await ask({ ...trade, wallet: WALLET })).toMatchObject(expired);
+    expect(
+      await ask({ op: 'propose', wallet: WALLET, appName: 'Claude', request: trade })
+    ).toMatchObject(expired);
+  });
+
+  it('tells the owner the lowest price a sale may take', async () => {
+    const { storage, ask } = setup();
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const plan = planToJson(
+      buildPlan({ allowanceUsd: 100, days: 30, heldChainIds: [], prices: PRICES, now: START })
+    );
+    await storage.put('approved', { plan, approvedAt: START.toISOString() });
+    const priceShown = async (price: object) => {
+      const request = { op: 'pm_sell', market: 'm', outcome: 'Yes', shares: 'all', ...price };
+      const res = await ask({ op: 'propose', wallet: WALLET, appName: 'Claude', request });
+      return JSON.stringify(res);
+    };
+    expect(await priceShown({ limitPrice: 0.6 })).toContain('0.6 a share');
+    expect(await priceShown({ minPrice: 0.4 })).toContain('0.4 a share');
+    expect(await priceShown({})).toContain('No minimum');
   });
 
   it('runs one request at a time', async () => {
