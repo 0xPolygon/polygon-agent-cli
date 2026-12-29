@@ -1,5 +1,13 @@
 # @polygonlabs/agentconnect-ui
 
+## 0.2.8
+
+### Patch Changes
+
+- [#330](https://github.com/0xPolygon/polygon-agent-cli/pull/330) [`b30efd5`](https://github.com/0xPolygon/polygon-agent-cli/commit/b30efd5399e8d32e66e98cb8c458f43f5e233976) Thanks [@shan8851](https://github.com/shan8851)! - Errors returned to a connected app no longer include the RPC access key.
+
+- [#320](https://github.com/0xPolygon/polygon-agent-cli/pull/320) [`5c69ff6`](https://github.com/0xPolygon/polygon-agent-cli/commit/5c69ff6ffe82b1f573c62a6d34e6fd94ea8d855b) Thanks [@shan8851](https://github.com/shan8851)! - Stricter spending checks for connected apps. Trading on Polymarket now stops when the spending limit's period ends, and the connect screen says an app can trade with everything in your Polymarket account. When an app asks you to approve a sale, the request shows the lowest price it may take. Disconnecting an app takes effect at once, even while a payment is running, and if it can't be completed the app stays listed so you can try again.
+
 ## 0.2.7
 
 ### Patch Changes
