@@ -4,7 +4,7 @@
 const MAX_CAUSE_DEPTH = 5;
 
 // viem puts the RPC URL in its messages, and the URL's last part is the access key (money/rpc.ts).
-function redact(text: string): string {
+export function redact(text: string): string {
   return text.replace(/(nodes\.sequence\.app\/[^/\s]+\/)[^\s"')]+/g, '$1[redacted]');
 }
 
