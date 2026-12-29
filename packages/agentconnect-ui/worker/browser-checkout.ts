@@ -34,7 +34,7 @@ import {
 } from './checkout-browser-host.ts';
 import { logError } from './log.ts';
 import { MoneyError } from './money/errors.ts';
-import { cardExpired, paymentCards } from './payment-cards.ts';
+import { agentTokenPays, cardExpired, paymentCards } from './payment-cards.ts';
 import { SealedKv } from './store.ts';
 import { vgs as vgsClient } from './vgs.ts';
 
@@ -631,6 +631,8 @@ export class BrowserCheckouts {
         );
       }
       const cardShown = { brand: card.brand, last4: card.last4 };
+      // A card with an agent token pays with the token and a one-time code made at approval: no CVC.
+      const agentToken = Boolean(saved?.agentTokenId) && agentTokenPays(currency);
       const action = await approvals.propose({
         checkoutId: c.id,
         browserId: c.browserId,
@@ -643,7 +645,8 @@ export class BrowserCheckouts {
         storeName: store.name,
         paymentHosts: store.paymentHosts,
         card: { ...(saved ? { id: saved.id } : {}), ...cardShown },
-        cvcRequired: store.cvcRequired
+        cvcRequired: store.cvcRequired && !agentToken,
+        ...(agentToken ? { agentToken } : {})
       });
       proposed = action.actionId;
       // Only this approval may claim the held page.
@@ -918,7 +921,7 @@ export class BrowserCheckouts {
     });
 
     // A saved card is read again now: removed or changed since the approval means no payment.
-    const card: DemoCard | null | undefined = req.card.id
+    const card: (DemoCard & { agentTokenId?: string }) | null | undefined = req.card.id
       ? await this.cards?.get(req.card.id)
       : config.card;
     if (req.card.id && !card) {
@@ -943,11 +946,19 @@ export class BrowserCheckouts {
       !shown.ok ||
       shown.minor !== req.totalMinor ||
       shown.summary !== req.summary ||
-      (req.cvcRequired ?? false) !== store.cvcRequired
+      (req.cvcRequired ?? false) !== (store.cvcRequired && !req.agentToken) ||
+      (req.agentToken === true &&
+        (!card.agentTokenId ||
+          (req.token !== undefined && req.token.tokenId !== card.agentTokenId)))
     ) {
       return unsent('page_changed', 'The payment page changed after it was approved.');
     }
     const before = { url: page.url, text: page.text };
+    // The token's number and one-time code, made when the owner approved; they last an hour.
+    const token = req.agentToken ? req.token : undefined;
+    if (req.agentToken && !(token && aliasFresh(token.at, this.now()))) {
+      return unsent('card_token_expired', "The card's one-time code has expired.");
+    }
     // The code typed for this approval first; the one saved with the card only while it still lasts.
     const cvc =
       req.cvc && aliasFresh(req.cvc.at, this.now())
@@ -955,16 +966,31 @@ export class BrowserCheckouts {
         : cvcFresh(card, this.now())
           ? card.cvcAlias
           : undefined;
-    if (store.cvcRequired && !cvc) {
+    if (store.cvcRequired && !token && !cvc) {
       return unsent('card_cvc_expired', "The card's security code has expired.");
     }
 
     const session = await vgs.createRevealSession({
       cards: [
-        {
-          number: { alias: card.panAlias, bin: card.bin, storage: 'PERSISTENT' },
-          ...(cvc ? { cvc: { alias: cvc, storage: 'VOLATILE' as const } } : {})
-        }
+        token
+          ? {
+              number: {
+                alias: token.numberAlias,
+                format: 'card_number' as const,
+                bin: token.bin,
+                length: token.length,
+                storage: 'VOLATILE' as const
+              },
+              cvc: {
+                alias: token.codeAlias,
+                format: 'card_cvc' as const,
+                storage: 'VOLATILE' as const
+              }
+            }
+          : {
+              number: { alias: card.panAlias, bin: card.bin, storage: 'PERSISTENT' as const },
+              ...(cvc ? { cvc: { alias: cvc, storage: 'VOLATILE' as const } } : {})
+            }
       ],
       allowedHosts: store.paymentHosts,
       context: { checkout_id: req.checkoutId, merchant: req.storeName }
@@ -1000,7 +1026,9 @@ export class BrowserCheckouts {
       return unsent('ca_changed', "The card session's certificate isn't trusted by the browser.");
     }
 
-    const month = String(card.expMonth).padStart(2, '0');
+    // A token has its own expiry, which the store must be given instead of the card's.
+    const expiry = token ?? card;
+    const month = String(expiry.expMonth).padStart(2, '0');
     try {
       const res = await this.browsers.run(
         c.browserId,
@@ -1009,7 +1037,7 @@ export class BrowserCheckouts {
           url: req.url,
           paymentHosts: store.paymentHosts,
           number: first.number,
-          expiry: `${month}/${String(card.expYear).slice(-2)}`,
+          expiry: `${month}/${String(expiry.expYear).slice(-2)}`,
           name: card.holder,
           ...(first.cvc ? { cvc: first.cvc } : {})
         },
