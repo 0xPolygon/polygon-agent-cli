@@ -143,7 +143,7 @@ agent polymarket book some-event-slug "Bob no"     # Bob, no side
 agent polymarket buy 0xdf8e...d4a8 yes 5          # by conditionId
 ```
 
-An entry title that matches the whole input wins over reading a trailing `yes` or `no` as the side: if an event has entries "Vote" and "Vote No", then `"Vote No"` is the "Vote No" entry's yes side, and `"Vote No no"` is its no side. Partial names match when only one entry contains them. `outcome_not_found` and `ambiguous_market` carry `details.choices`, the valid names. Pick one and retry.
+An entry title that matches the whole input wins over reading a trailing `yes` or `no` as the side: if an event has entries "Vote" and "Vote No", then `"Vote No"` is the "Vote No" entry's yes side, and `"Vote No no"` is its no side. Use the full entry title: a partial name, or `yes` or `no` alone, is refused rather than guessed. `outcome_not_found` and `ambiguous_market` carry `details.choices`, the valid names. Pick one and retry.
 
 Each `markets` entry carries its `slug`, which works as a `<ref>` anywhere a conditionId does.
 
@@ -222,7 +222,7 @@ agent polymarket pnl [--interval 1d|1w|1m|max]            # valueUsd, realized, 
 | `region_close_only` | This region can only close positions. Use `sell`, `cancel`, `redeem` or `withdraw`. |
 | `price_guard` | The estimated fill is worse than `--max-price` or `--min-price`. Check `details.estimatedPrice`, then loosen the guard, use a limit order, or skip. |
 | `outcome_not_found` | The outcome or market was not found. Use a name from `details.choices`, or check the slug. |
-| `ambiguous_market` | The name matches several outcomes. Pick one from `details.choices`. |
+| `ambiguous_market` | The name doesn't point to exactly one outcome. Use a full name from `details.choices`. |
 | `order_rejected` | The exchange refused the order. Read `details.venueCode` and the message. |
 | `market_not_accepting_orders` | The market is closed or paused. Pick another market. |
 | `offset_removed` | `--offset` no longer exists. Use `--cursor` with the previous `nextCursor`. |

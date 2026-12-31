@@ -1,6 +1,8 @@
 // Turn what an agent types (a conditionId, a market slug, or an event slug plus
 // an outcome name) into the exact market side and CLOB asset id to trade.
 
+import { matchEntry, matchSide } from '@polygonlabs/agent-shared';
+
 import { CliError } from '../errors.ts';
 import { PolymarketError } from './gamma.ts';
 import { environment, loadSdk, mapSdkError } from './sdk.ts';
@@ -84,48 +86,37 @@ function side(market: SdkMarket, outcome: 'yes' | 'no'): ResolvedOutcome {
 }
 
 function pickSide(market: SdkMarket, name: string): ResolvedOutcome {
-  const n = name.trim().toLowerCase();
-  for (const key of ['yes', 'no'] as const) {
-    if (n === key || n === String(market.outcomes?.[key]?.label ?? '').toLowerCase())
-      return side(market, key);
-  }
+  const labels = { yes: market.outcomes?.yes?.label, no: market.outcomes?.no?.label };
+  const key = matchSide(labels, name);
+  if (key) return side(market, key);
   throw new CliError({
     code: 'outcome_not_found',
     message: `'${name}' isn't an outcome of this market.`,
-    details: { choices: [market.outcomes?.yes?.label, market.outcomes?.no?.label].filter(Boolean) }
+    details: { choices: [labels.yes, labels.no].filter(Boolean) }
   });
 }
 
 function pickFromEvent(event: SdkEvent, name: string): ResolvedOutcome {
-  let n = name.trim().toLowerCase();
   const titled = event.markets.filter((x: SdkMarket) => x.groupItemTitle);
-  // A title that itself ends in yes/no ("Vote No") wins over reading the suffix as the side.
-  const whole = titled.filter((x: SdkMarket) => String(x.groupItemTitle).toLowerCase() === n);
-  if (whole.length === 1) return side(whole[0], 'yes');
-  let outcome: 'yes' | 'no' = 'yes';
-  const m = n.match(/^(.*)\s+(yes|no)$/);
-  if (m) {
-    n = m[1];
-    outcome = m[2] as 'yes' | 'no';
-  }
-  const exact = titled.filter((x: SdkMarket) => String(x.groupItemTitle).toLowerCase() === n);
-  const partial = exact.length
-    ? exact
-    : titled.filter((x: SdkMarket) => String(x.groupItemTitle).toLowerCase().includes(n));
-  if (partial.length === 1) return side(partial[0], outcome);
-  const choices = titled.map((x: SdkMarket) => x.groupItemTitle);
-  if (partial.length > 1) {
-    throw new CliError({
-      code: 'ambiguous_market',
-      message: `'${name}' matches several outcomes in ${event.slug}.`,
-      details: { choices: partial.map((x: SdkMarket) => x.groupItemTitle) }
-    });
-  }
-  throw new CliError({
-    code: 'outcome_not_found',
-    message: `'${name}' isn't an outcome of ${event.slug}.`,
-    details: { choices }
-  });
+  const found = matchEntry(
+    titled.map((x: SdkMarket) => String(x.groupItemTitle)),
+    name
+  );
+  if (found.index !== null) return pickSide(titled[found.index], found.side);
+  const { reason, choices } = found;
+  throw new CliError(
+    reason === 'ambiguous'
+      ? {
+          code: 'ambiguous_market',
+          message: `'${name}' doesn't name one outcome in ${event.slug}. Use a full name from the choices.`,
+          details: { choices }
+        }
+      : {
+          code: 'outcome_not_found',
+          message: `'${name}' isn't an outcome of ${event.slug}.`,
+          details: { choices }
+        }
+  );
 }
 
 export async function resolveOutcome(ref: string, outcome: string): Promise<ResolvedOutcome> {

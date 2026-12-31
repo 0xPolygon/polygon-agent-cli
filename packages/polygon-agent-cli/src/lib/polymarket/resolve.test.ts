@@ -143,6 +143,28 @@ describe('resolveOutcome', () => {
     await expect(resolveOutcome('e', 'john')).rejects.toMatchObject({ code: 'ambiguous_market' });
   });
 
+  it('refuses to guess an event entry from "No" or part of a title', async () => {
+    const { root } = await loadSdk();
+    pub.fetchMarket.mockRejectedValue(
+      new (root.RequestRejectedError as never as new () => Error)()
+    );
+    pub.fetchEvent.mockResolvedValue({
+      slug: 'e',
+      markets: [
+        market({ groupItemTitle: 'North Carolina' }),
+        market({ id: '2', groupItemTitle: 'Texas' })
+      ]
+    });
+    await expect(resolveOutcome('e', 'No')).rejects.toMatchObject({
+      code: 'ambiguous_market',
+      details: { choices: ['North Carolina', 'Texas'] }
+    });
+    await expect(resolveOutcome('e', 'carolina')).rejects.toMatchObject({
+      code: 'ambiguous_market',
+      details: { choices: ['North Carolina'] }
+    });
+  });
+
   it('maps SDK failures during a conditionId lookup', async () => {
     pub.listMarkets.mockReturnValue({
       firstPage: async () => {

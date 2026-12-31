@@ -58,6 +58,7 @@ interface World {
   bridgeTxs: Array<{ status: string }>;
   estimate: number;
   market: typeof MARKET;
+  event?: { slug: string; markets: Array<typeof MARKET & { groupItemTitle: string }> };
   redeemable: Array<{ conditionId: string; title: string; currentValue: string }>;
 }
 
@@ -99,7 +100,8 @@ function setup(
       if (slug === world.market.slug) return world.market;
       throw new RequestRejectedError(404);
     },
-    fetchEvent: async () => {
+    fetchEvent: async ({ slug }: { slug: string }) => {
+      if (slug === world.event?.slug) return world.event;
       throw new RequestRejectedError(404);
     },
     listMarkets: () => ({
@@ -573,6 +575,26 @@ describe('trading', () => {
     expect(await reason(pmBuy({ market: CONDITION, outcome: 'no', usd: '1' }, env.deps))).toBe(
       'market_not_accepting_orders'
     );
+  });
+
+  it('places no order when the name does not match an event entry in full', async () => {
+    const env = setup({ pusd: 10_000_000n, shares: 3_000_000n });
+    await withAccount(env);
+    env.world.event = {
+      slug: 'state-race',
+      markets: [
+        { ...MARKET, groupItemTitle: 'North Carolina' },
+        { ...MARKET, slug: 'texas', groupItemTitle: 'Texas' }
+      ]
+    };
+    for (const outcome of ['No', 'carolina']) {
+      const pick = { market: 'state-race', outcome };
+      expect(await reason(pmBuy({ ...pick, usd: '1' }, env.deps))).toBe('ambiguous_market');
+      expect(await reason(pmSell({ ...pick, shares: 'all' }, env.deps))).toBe('ambiguous_market');
+    }
+    expect(env.calls.orders).toHaveLength(0);
+    await pmBuy({ market: 'state-race', outcome: 'North Carolina no', usd: '1' }, env.deps);
+    expect(env.calls.orders[0]).toMatchObject({ side: 'BUY', assetId: 'tok-no' });
   });
 
   it('places a limit order in whole cents of shares', async () => {
