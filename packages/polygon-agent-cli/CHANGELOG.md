@@ -1,5 +1,11 @@
 # Change Log
 
+## 0.18.3
+
+### Patch Changes
+
+- [#333](https://github.com/0xPolygon/polygon-agent-cli/pull/333) [`2fc6fb3`](https://github.com/0xPolygon/polygon-agent-cli/commit/2fc6fb31d805f2b5d256dcc40db2b3ce727180a9) Thanks [@shan8851](https://github.com/shan8851)! - Polymarket buys and sells now need the full outcome name. A partial name, or "yes" or "no" alone on an event with several entries, returns the choices instead of picking one, and a market's own labels are read before plain yes/no.
+
 ## 0.18.2
 
 ### Patch Changes
