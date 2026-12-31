@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Env } from './index.ts';
 
+import { encodeJson, hmac } from './agent-auth.ts';
 import worker, {
   agentName,
   handleActionsApi,
@@ -60,6 +61,7 @@ describe('signed in on the site (session cookie)', () => {
         headers: { Cookie: c, ...(origin ? { Origin: origin } : {}) }
       }),
       env({
+        OAUTH_KV: fakeKv().kv,
         OAUTH_PROVIDER: {
           listUserGrants: async () => ({ items: [] }),
           revokeGrant: async () => {}
@@ -84,6 +86,24 @@ describe('signed in on the site (session cookie)', () => {
 
   it('refuses an expired session', async () => {
     const old = await issueSession({ wallet: WALLET, email: null }, SECRET, 1_000);
+    expect((await agents('GET', `${SESSION_COOKIE}=${old}`)).status).toBe(401);
+  });
+
+  it('ends a session 14 days after signing in', async () => {
+    const day = 86_400;
+    const now = Math.floor(Date.now() / 1000);
+    const at = (days: number) =>
+      issueSession({ wallet: WALLET, email: null }, SECRET, now - days * day);
+    expect((await agents('GET', `${SESSION_COOKIE}=${await at(13)}`)).status).toBe(200);
+    expect((await agents('GET', `${SESSION_COOKIE}=${await at(15)}`)).status).toBe(401);
+  });
+
+  it('ends a cookie issued with a 30-day life after 14 days', async () => {
+    const day = 86_400;
+    const iat = Math.floor(Date.now() / 1000) - 15 * day;
+    const claims = { w: WALLET.toLowerCase(), e: null, iat, exp: iat + 30 * day };
+    const payload = `os1.${encodeJson(claims)}`;
+    const old = `${payload}.${await hmac(SECRET, payload)}`;
     expect((await agents('GET', `${SESSION_COOKIE}=${old}`)).status).toBe(401);
   });
 

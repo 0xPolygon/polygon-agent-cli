@@ -1,4 +1,5 @@
-import { CircleUserRound, LogOut, Settings, X } from 'lucide-react';
+import { CircleUserRound, LogOut, MonitorX, Settings, X } from 'lucide-react';
+import { useState } from 'react';
 
 import {
   Button,
@@ -15,9 +16,30 @@ interface ProfileMenuProps {
   onSettings: () => void;
   // Absent when nobody is signed in here, so there is nothing to sign out of.
   onSignOut?: () => void;
+  onSignOutEverywhere?: () => Promise<void>;
 }
 
-export function ProfileMenu({ label, balance, onSettings, onSignOut }: ProfileMenuProps) {
+export function ProfileMenu({
+  label,
+  balance,
+  onSettings,
+  onSignOut,
+  onSignOutEverywhere
+}: ProfileMenuProps) {
+  const [ending, setEnding] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const endAll = async (run: () => Promise<void>) => {
+    setEnding(true);
+    setFailure(null);
+    try {
+      await run();
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : "Couldn't sign out everywhere. Try again.");
+      setEnding(false);
+    }
+  };
+
   return (
     <Popover>
       <PopoverTrigger
@@ -67,6 +89,28 @@ export function ProfileMenu({ label, balance, onSettings, onSignOut }: ProfileMe
                 </Button>
               }
             />
+          )}
+          {onSignOutEverywhere && (
+            <div className="flex flex-col gap-1">
+              {/* The menu stays open, so a failure can be shown here. */}
+              <Button
+                variant="ghost"
+                className="justify-start font-medium"
+                disabled={ending}
+                onClick={() => void endAll(onSignOutEverywhere)}
+              >
+                <MonitorX />
+                Sign out everywhere
+              </Button>
+              <span className="px-4 text-xs text-muted">
+                Signs you out on every browser. Your agents stay connected.
+              </span>
+              {failure && (
+                <span role="alert" className="px-4 text-sm text-destructive">
+                  {failure}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </PopoverContent>

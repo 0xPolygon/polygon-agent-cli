@@ -25,6 +25,8 @@ import {
 } from './money/plan.ts';
 import { publishableKey } from './oms-config.ts';
 import {
+  endAllSessions,
+  endSession,
   issueSession,
   sessionCookie,
   sessionIdentity,
@@ -157,7 +159,7 @@ async function readBody(req: Request): Promise<unknown> {
  */
 export async function handleConnectApi(req: Request, env: Env, path: string): Promise<Response> {
   const signIn = ownerSignIn(env);
-  if (!signIn || !env.OAUTH_PROVIDER || !env.AGENT_CERT_SECRET) {
+  if (!signIn || !env.OAUTH_PROVIDER || !env.AGENT_CERT_SECRET || !env.OAUTH_KV) {
     return fail(503, 'mcp_unavailable', 'Connecting agents is not configured on this deployment');
   }
   // The profile follows the client and where it sends the owner back.
@@ -203,7 +205,7 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
       const money = movesMoney(pending.authRequest);
       const token = readSessionCookie(req);
       const who = token
-        ? await verifySession(token, env.AGENT_CERT_SECRET).catch(() => null)
+        ? await verifySession(token, env.AGENT_CERT_SECRET, env.OAUTH_KV).catch(() => null)
         : null;
       // Only to the browser that signed in: whoever made the link has its id too.
       const signedInHere = pending.signedIn && who?.wallet === pending.signedIn.wallet;
@@ -263,7 +265,7 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
       const who = pending.signedIn;
       // Only the browser that signed in may decide: whoever started the request
       // knows its id, so the id alone would let them allow it for the owner.
-      const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET);
+      const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET, env.OAUTH_KV);
       if (!owner || owner.wallet !== who.wallet) {
         throw new AuthError('unauthorized', 'Sign in on this page to decide.');
       }
@@ -349,11 +351,11 @@ export async function handleConnectApi(req: Request, env: Env, path: string): Pr
  * Only the owner signed in on this site may list or disconnect them.
  */
 export async function handleAgentsApi(req: Request, env: Env, path: string): Promise<Response> {
-  if (!env.OAUTH_PROVIDER || !env.AGENT_CERT_SECRET) {
+  if (!env.OAUTH_PROVIDER || !env.AGENT_CERT_SECRET || !env.OAUTH_KV) {
     return fail(503, 'mcp_unavailable', 'Connecting agents is not configured on this deployment');
   }
   try {
-    const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET);
+    const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET, env.OAUTH_KV);
     if (!owner) return fail(401, 'unauthorized', 'Sign in to see connected agents');
     if (path === '/api/agents' && req.method === 'GET') {
       const agents = [];
@@ -430,7 +432,7 @@ async function grantKeyId(
  */
 export async function handleActionsApi(req: Request, env: Env, path: string): Promise<Response> {
   const signIn = ownerSignIn(env);
-  if (!signIn || !env.AGENT_CERT_SECRET || !env.AGENT_KEYS) {
+  if (!signIn || !env.AGENT_CERT_SECRET || !env.OAUTH_KV || !env.AGENT_KEYS) {
     return fail(503, 'mcp_unavailable', 'Connecting agents is not configured on this deployment');
   }
   const m =
@@ -479,7 +481,7 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
       });
     }
 
-    const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET);
+    const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET, env.OAUTH_KV);
     if (!owner) return fail(401, 'unauthorized', 'Sign in to answer this request');
     // The owner is here in person: keep where they are now for Polymarket's rules.
     if (req.method === 'POST') {
@@ -549,7 +551,7 @@ export async function handleActionsApi(req: Request, env: Env, path: string): Pr
  */
 export async function handleSessionApi(req: Request, env: Env, path: string): Promise<Response> {
   const signIn = ownerSignIn(env);
-  if (!signIn || !env.AGENT_CERT_SECRET) {
+  if (!signIn || !env.AGENT_CERT_SECRET || !env.OAUTH_KV) {
     return fail(503, 'signin_unavailable', 'Signing in is not configured on this deployment');
   }
   try {
@@ -557,9 +559,16 @@ export async function handleSessionApi(req: Request, env: Env, path: string): Pr
       if (req.method === 'GET') {
         const token = readSessionCookie(req);
         if (!token) return fail(401, 'unauthorized', 'Not signed in');
-        return json(await verifySession(token, env.AGENT_CERT_SECRET));
+        return json(await verifySession(token, env.AGENT_CERT_SECRET, env.OAUTH_KV));
       }
       if (req.method === 'DELETE') {
+        const token = readSessionCookie(req);
+        if (token) {
+          // Whatever happens, this browser's cookie is cleared below.
+          await endSession(token, env.AGENT_CERT_SECRET, env.OAUTH_KV).catch((err: unknown) => {
+            if (!(err instanceof AuthError)) logError('Ending the session failed', { err });
+          });
+        }
         return new Response(JSON.stringify({ signedIn: false }), {
           headers: {
             'Content-Type': 'application/json',
@@ -569,6 +578,19 @@ export async function handleSessionApi(req: Request, env: Env, path: string): Pr
         });
       }
       return fail(405, 'method_not_allowed', 'Use GET or DELETE');
+    }
+    if (path === '/api/session/all') {
+      if (req.method !== 'DELETE') return fail(405, 'method_not_allowed', 'Use DELETE');
+      const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET, env.OAUTH_KV);
+      if (!owner) return fail(401, 'unauthorized', 'Not signed in');
+      await endAllSessions(owner.wallet, env.OAUTH_KV);
+      return new Response(JSON.stringify({ signedIn: false }), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': sessionCookie(req, null)
+        }
+      });
     }
     if (req.method !== 'POST') return fail(405, 'method_not_allowed', 'Use POST');
     const body = await readBody(req);
