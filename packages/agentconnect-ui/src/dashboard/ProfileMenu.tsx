@@ -27,15 +27,15 @@ export function ProfileMenu({
   onSignOutEverywhere
 }: ProfileMenuProps) {
   const [ending, setEnding] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   const endAll = async (run: () => Promise<void>) => {
     setEnding(true);
-    setFailed(false);
+    setFailure(null);
     try {
       await run();
-    } catch {
-      setFailed(true);
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : "Couldn't sign out everywhere. Try again.");
       setEnding(false);
     }
   };
@@ -105,9 +105,9 @@ export function ProfileMenu({
               <span className="px-4 text-xs text-muted">
                 Signs you out on every browser. Your agents stay connected.
               </span>
-              {failed && (
+              {failure && (
                 <span role="alert" className="px-4 text-sm text-destructive">
-                  Couldn&apos;t sign out everywhere. Try again.
+                  {failure}
                 </span>
               )}
             </div>

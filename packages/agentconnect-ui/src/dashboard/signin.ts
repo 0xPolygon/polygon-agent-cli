@@ -47,8 +47,12 @@ export async function signOut(): Promise<void> {
 
 /** Ends the sign-in on every browser. Throws when it couldn't, so the owner isn't told otherwise. */
 export async function signOutEverywhere(): Promise<void> {
-  const res = await fetch('/api/session/all', { method: 'DELETE' });
-  if (!res.ok) throw new Error('Signing out everywhere failed');
+  const res = await fetch('/api/session/all', { method: 'DELETE' }).catch(() => null);
+  // Signed out here already, but other browsers may not be: only a live sign-in can end them.
+  if (res?.status === 401) {
+    throw new Error("You're already signed out here. Sign in again to sign out everywhere.");
+  }
+  if (!res?.ok) throw new Error("Couldn't sign out everywhere. Try again.");
 }
 
 let pending: string | null = null;
