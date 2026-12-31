@@ -16,7 +16,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { polygon } from 'viem/chains';
 import { z } from 'zod/v4';
 
-import { USDC_POLYGON } from '@polygonlabs/agent-shared';
+import { matchEntry, matchSide, USDC_POLYGON } from '@polygonlabs/agent-shared';
 
 import type { MoneyCode } from './errors.ts';
 
@@ -969,42 +969,31 @@ function side(market: SdkMarket, outcome: 'yes' | 'no'): Resolved {
 }
 
 function pickSide(market: SdkMarket, name: string): Resolved {
-  const n = name.trim().toLowerCase();
-  for (const key of ['yes', 'no'] as const) {
-    if (n === key || n === String(market.outcomes?.[key]?.label ?? '').toLowerCase())
-      return side(market, key);
-  }
+  const labels = { yes: market.outcomes?.yes?.label, no: market.outcomes?.no?.label };
+  const key = matchSide(labels, name);
+  if (key) return side(market, key);
   throw refuse('outcome_not_found', `'${name}' isn't an outcome of this market.`, {
-    details: {
-      choices: [market.outcomes?.yes?.label, market.outcomes?.no?.label].filter(Boolean)
-    }
+    details: { choices: [labels.yes, labels.no].filter(Boolean) }
   });
 }
 
 function pickFromEvent(event: SdkEvent, name: string): Resolved {
-  let n = name.trim().toLowerCase();
   const titled = ((event.markets ?? []) as SdkMarket[]).filter((x) => x.groupItemTitle);
-  const title = (x: SdkMarket) => String(x.groupItemTitle).toLowerCase();
-  // A title that itself ends in yes/no ("Vote No") wins over reading the suffix as the side.
-  const whole = titled.filter((x) => title(x) === n);
-  if (whole.length === 1) return side(whole[0], 'yes');
-  let outcome: 'yes' | 'no' = 'yes';
-  const m = n.match(/^(.*)\s+(yes|no)$/);
-  if (m) {
-    n = m[1];
-    outcome = m[2] as 'yes' | 'no';
-  }
-  const exact = titled.filter((x) => title(x) === n);
-  const partial = exact.length ? exact : titled.filter((x) => title(x).includes(n));
-  if (partial.length === 1) return side(partial[0], outcome);
-  if (partial.length > 1) {
-    throw refuse('ambiguous_market', `'${name}' matches several outcomes in ${event.slug}.`, {
-      details: { choices: partial.map((x) => x.groupItemTitle) }
-    });
-  }
-  throw refuse('outcome_not_found', `'${name}' isn't an outcome of ${event.slug}.`, {
-    details: { choices: titled.map((x) => x.groupItemTitle) }
-  });
+  const found = matchEntry(
+    titled.map((x) => String(x.groupItemTitle)),
+    name
+  );
+  if (found.index !== null) return pickSide(titled[found.index], found.side);
+  const { reason, choices } = found;
+  throw reason === 'ambiguous'
+    ? refuse(
+        'ambiguous_market',
+        `'${name}' doesn't name one outcome in ${event.slug}. Use a full name from the choices.`,
+        { details: { choices } }
+      )
+    : refuse('outcome_not_found', `'${name}' isn't an outcome of ${event.slug}.`, {
+        details: { choices }
+      });
 }
 
 // A conditionId, a market slug, or an event slug plus an outcome name.
