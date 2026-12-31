@@ -25,6 +25,7 @@ import {
 } from './money/plan.ts';
 import { publishableKey } from './oms-config.ts';
 import {
+  endAllSessions,
   endSession,
   issueSession,
   sessionCookie,
@@ -577,6 +578,19 @@ export async function handleSessionApi(req: Request, env: Env, path: string): Pr
         });
       }
       return fail(405, 'method_not_allowed', 'Use GET or DELETE');
+    }
+    if (path === '/api/session/all') {
+      if (req.method !== 'DELETE') return fail(405, 'method_not_allowed', 'Use DELETE');
+      const owner = await sessionIdentity(req, env.AGENT_CERT_SECRET, env.OAUTH_KV);
+      if (!owner) return fail(401, 'unauthorized', 'Not signed in');
+      await endAllSessions(owner.wallet, env.OAUTH_KV);
+      return new Response(JSON.stringify({ signedIn: false }), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': sessionCookie(req, null)
+        }
+      });
     }
     if (req.method !== 'POST') return fail(405, 'method_not_allowed', 'Use POST');
     const body = await readBody(req);

@@ -36,7 +36,7 @@ import { ReceiveModal } from './modals/ReceiveModal.js';
 import { WithdrawModal } from './modals/WithdrawModal.js';
 import { ProfileMenu } from './ProfileMenu.js';
 import { PromptsDrawer } from './PromptsDrawer.js';
-import { signOut } from './signin.js';
+import { signOut, signOutEverywhere } from './signin.js';
 import { ActivityTab } from './tabs/ActivityTab.js';
 import { MarketsTab } from './tabs/MarketsTab.js';
 import { OverviewTab } from './tabs/OverviewTab.js';
@@ -89,6 +89,7 @@ export function Dashboard({
   const owner = owned ? session : null;
   const [email] = useState(() => owner?.email ?? rememberedEmail(walletAddress));
   const leave = () => void signOut().then(() => window.location.assign('/'));
+  const leaveEverywhere = () => signOutEverywhere().then(() => window.location.assign('/'));
 
   const holdings = useLoad<Holding[]>(
     () => fetchHoldings(walletAddress, chainId),
@@ -168,6 +169,7 @@ export function Dashboard({
             balance={holdings.error ? '–' : totalBalance === null ? '…' : usd(totalBalance)}
             onSettings={() => setPage('settings')}
             onSignOut={owner ? leave : undefined}
+            onSignOutEverywhere={owner ? leaveEverywhere : undefined}
           />
         }
       />

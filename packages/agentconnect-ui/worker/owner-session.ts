@@ -8,7 +8,7 @@ import type { SignedIn } from './owner-signin.ts';
 import { AuthError, b64urlEncode, decodeJson, encodeJson, hmac, safeEqual } from './agent-auth.ts';
 
 export const SESSION_COOKIE = 'agentconnect_session';
-export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const SESSION_TTL_SECONDS = 14 * 24 * 60 * 60;
 
 interface SessionClaims {
   w: string;
@@ -34,7 +34,7 @@ export async function issueSession(
 
 // Signing out has to end the session here too: clearing the browser's cookie
 // leaves any copy of it valid. KV can take about a minute to show the record
-// everywhere, which is fine against a cookie that would otherwise last 30 days.
+// everywhere, which is fine against a cookie that would otherwise last two weeks.
 async function signedOutKey(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return `signed-out:${b64urlEncode(new Uint8Array(digest))}`;
@@ -45,6 +45,17 @@ export async function endSession(token: string, secret: string, kv: KVNamespace)
   await verifySession(token, secret, kv);
   // Outlives the cookie, whose own expiry takes over from there.
   await kv.put(await signedOutKey(token), '1', { expirationTtl: SESSION_TTL_SECONDS });
+}
+
+const cutoffKey = (wallet: string) => `signed-out-before:${wallet}`;
+
+/** Ends every session of this wallet, on any browser, that began up to now. */
+export async function endAllSessions(
+  wallet: string,
+  kv: KVNamespace,
+  now = Math.floor(Date.now() / 1000)
+): Promise<void> {
+  await kv.put(cutoffKey(wallet), String(now), { expirationTtl: SESSION_TTL_SECONDS });
 }
 
 export async function verifySession(
@@ -59,10 +70,15 @@ export async function verifySession(
     throw new AuthError('bad_signature', 'Sign in again');
   }
   const claims = decodeJson<SessionClaims>(parts[1]);
-  if (typeof claims.exp !== 'number' || claims.exp < now) {
+  // Counted from the sign-in, so cookies issued with a longer life end on time too.
+  if (typeof claims.iat !== 'number' || claims.iat + SESSION_TTL_SECONDS < now) {
     throw new AuthError('expired', 'Your sign-in expired. Sign in again.');
   }
-  if (await kv.get(await signedOutKey(token))) {
+  const [signedOut, cutoff] = await Promise.all([
+    kv.get(await signedOutKey(token)),
+    kv.get(cutoffKey(claims.w))
+  ]);
+  if (signedOut || (cutoff && claims.iat <= Number(cutoff))) {
     throw new AuthError('signed_out', 'You signed out. Sign in again.');
   }
   return { wallet: claims.w, email: claims.e };

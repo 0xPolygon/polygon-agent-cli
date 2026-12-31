@@ -1,5 +1,8 @@
 ---
-'@polygonlabs/agentconnect-ui': patch
+'@polygonlabs/agentconnect-ui': minor
 ---
 
-Signing out now ends the session itself, so a copy of its cookie stops working within about a minute instead of lasting up to 30 days.
+Add "Sign out everywhere" to the account menu, which signs you out on every browser.
+
+- Signing out now ends the session itself, not only the cookie in your browser. It can take about a minute to apply everywhere.
+- A sign-in on the site lasts 14 days instead of 30, including for people already signed in.

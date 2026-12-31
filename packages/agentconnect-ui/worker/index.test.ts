@@ -88,6 +88,15 @@ describe('signed in on the site (session cookie)', () => {
     expect((await agents('GET', `${SESSION_COOKIE}=${old}`)).status).toBe(401);
   });
 
+  it('ends a session 14 days after signing in', async () => {
+    const day = 86_400;
+    const now = Math.floor(Date.now() / 1000);
+    const at = (days: number) =>
+      issueSession({ wallet: WALLET, email: null }, SECRET, now - days * day);
+    expect((await agents('GET', `${SESSION_COOKIE}=${await at(13)}`)).status).toBe(200);
+    expect((await agents('GET', `${SESSION_COOKIE}=${await at(15)}`)).status).toBe(401);
+  });
+
   it('signs the owner in to the wallet the sign-in found', async () => {
     vi.spyOn(OwnerSignIn.prototype, 'finishEmail').mockResolvedValue({
       wallet: WALLET,

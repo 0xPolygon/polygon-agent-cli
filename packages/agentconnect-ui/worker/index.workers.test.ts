@@ -120,6 +120,33 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     expect(await status('/api/session', other)).equal(200);
   });
 
+  it('signs out every browser of this wallet, and no other wallet', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const wallet = `0x${'12'.repeat(20)}`;
+    const token = (w: string, at: number) =>
+      issueSession({ wallet: w, email: null }, env.AGENT_CERT_SECRET, at);
+    const here = await token(wallet, now - 60);
+    const elsewhere = await token(wallet, now - 3600);
+    const otherWallet = await token(`0x${'34'.repeat(20)}`, now - 60);
+    const session = (path: string, value: string, init: RequestInit = {}) =>
+      exports.default.fetch(`${SITE}${path}`, {
+        ...init,
+        headers: { cookie: `${SESSION_COOKIE}=${value}`, ...init.headers }
+      });
+    const signOutAll = (origin: string) =>
+      session('/api/session/all', here, { method: 'DELETE', headers: { origin } });
+
+    expect((await signOutAll('https://elsewhere.test')).status).equal(401);
+    expect((await session('/api/session', elsewhere)).status).equal(200);
+
+    expect((await signOutAll(SITE)).status).equal(200);
+    expect((await session('/api/session', here)).status).equal(401);
+    expect((await session('/api/session', elsewhere)).status).equal(401);
+    expect((await session('/api/session', otherWallet)).status).equal(200);
+    // Signing in again afterwards works.
+    expect((await session('/api/session', await token(wallet, now + 5))).status).equal(200);
+  });
+
   it('answers /mcp only for a live token: not without one, a made-up one, or after disconnecting', async () => {
     const mcp = (token?: string) =>
       exports.default.fetch(`${SITE}/mcp`, {
