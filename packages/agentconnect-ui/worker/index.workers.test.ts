@@ -93,6 +93,33 @@ describe('worker routes in the Workers runtime', { timeout: 30_000 }, () => {
     expect(await done.json()).property('status', 'declined');
   });
 
+  it('ends the session on sign-out, so a copy of its cookie stops working', async () => {
+    const signedOut = await issueSession(
+      { wallet: WALLET, email: 'a@x.test' },
+      env.AGENT_CERT_SECRET
+    );
+    const other = await issueSession({ wallet: WALLET, email: 'b@x.test' }, env.AGENT_CERT_SECRET);
+    const status = async (path: string, token: string) =>
+      (
+        await exports.default.fetch(`${SITE}${path}`, {
+          headers: { cookie: `${SESSION_COOKIE}=${token}` }
+        })
+      ).status;
+    expect(await status('/api/agents', signedOut)).equal(200);
+
+    const out = await exports.default.fetch(`${SITE}/api/session`, {
+      method: 'DELETE',
+      headers: { cookie: `${SESSION_COOKIE}=${signedOut}`, origin: SITE }
+    });
+    expect(out.status).equal(200);
+
+    expect(await status('/api/session', signedOut)).equal(401);
+    expect(await status('/api/agents', signedOut)).equal(401);
+    expect(await status(`/api/actions/${KEY_ID}/${'b'.repeat(24)}`, signedOut)).equal(401);
+    // Only that session: the owner's other browser stays signed in.
+    expect(await status('/api/session', other)).equal(200);
+  });
+
   it('answers /mcp only for a live token: not without one, a made-up one, or after disconnecting', async () => {
     const mcp = (token?: string) =>
       exports.default.fetch(`${SITE}/mcp`, {

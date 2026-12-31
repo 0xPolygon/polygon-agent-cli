@@ -60,6 +60,7 @@ describe('signed in on the site (session cookie)', () => {
         headers: { Cookie: c, ...(origin ? { Origin: origin } : {}) }
       }),
       env({
+        OAUTH_KV: fakeKv().kv,
         OAUTH_PROVIDER: {
           listUserGrants: async () => ({ items: [] }),
           revokeGrant: async () => {}

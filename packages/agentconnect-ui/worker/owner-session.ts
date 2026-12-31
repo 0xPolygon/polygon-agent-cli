@@ -5,7 +5,7 @@
 
 import type { SignedIn } from './owner-signin.ts';
 
-import { AuthError, decodeJson, encodeJson, hmac, safeEqual } from './agent-auth.ts';
+import { AuthError, b64urlEncode, decodeJson, encodeJson, hmac, safeEqual } from './agent-auth.ts';
 
 export const SESSION_COOKIE = 'agentconnect_session';
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -32,9 +32,25 @@ export async function issueSession(
   return `os1.${payload}.${await hmac(secret, `os1.${payload}`)}`;
 }
 
+// Signing out has to end the session here too: clearing the browser's cookie
+// leaves any copy of it valid. KV can take about a minute to show the record
+// everywhere, which is fine against a cookie that would otherwise last 30 days.
+async function signedOutKey(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return `signed-out:${b64urlEncode(new Uint8Array(digest))}`;
+}
+
+/** Ends a session everywhere its cookie was copied. Only a valid one is recorded. */
+export async function endSession(token: string, secret: string, kv: KVNamespace): Promise<void> {
+  await verifySession(token, secret, kv);
+  // Outlives the cookie, whose own expiry takes over from there.
+  await kv.put(await signedOutKey(token), '1', { expirationTtl: SESSION_TTL_SECONDS });
+}
+
 export async function verifySession(
   token: string,
   secret: string,
+  kv: KVNamespace,
   now = Math.floor(Date.now() / 1000)
 ): Promise<SignedIn> {
   const parts = token.split('.');
@@ -45,6 +61,9 @@ export async function verifySession(
   const claims = decodeJson<SessionClaims>(parts[1]);
   if (typeof claims.exp !== 'number' || claims.exp < now) {
     throw new AuthError('expired', 'Your sign-in expired. Sign in again.');
+  }
+  if (await kv.get(await signedOutKey(token))) {
+    throw new AuthError('signed_out', 'You signed out. Sign in again.');
   }
   return { wallet: claims.w, email: claims.e };
 }
@@ -69,11 +88,15 @@ export function sessionCookie(req: Request, value: string | null): string {
  * site: SameSite=Lax already keeps the cookie off cross-site posts, and the
  * Origin check covers browsers that send it anyway.
  */
-export async function sessionIdentity(req: Request, secret: string): Promise<SignedIn | null> {
+export async function sessionIdentity(
+  req: Request,
+  secret: string,
+  kv: KVNamespace
+): Promise<SignedIn | null> {
   const token = readSessionCookie(req);
   if (!token) return null;
   if (req.method !== 'GET' && req.headers.get('Origin') !== new URL(req.url).origin) {
     throw new AuthError('bad_origin', 'Requests must come from this site');
   }
-  return verifySession(token, secret);
+  return verifySession(token, secret, kv);
 }
