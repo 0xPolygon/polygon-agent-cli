@@ -30,9 +30,9 @@ export function matchEntry(titles: string[], name: string): EntryMatch {
   if (n === '' || n === 'yes' || n === 'no') {
     return { index: null, reason: 'ambiguous', choices: titles };
   }
-  const suffix = /^(.*)\s+(yes|no)$/.exec(n);
-  const entry = suffix ? suffix[1].trim() : n;
-  const side = suffix?.[2] === 'no' ? 'no' : 'yes';
+  const suffix = /\s(yes|no)$/.exec(n);
+  const entry = suffix ? n.slice(0, suffix.index).trim() : n;
+  const side = suffix?.[1] === 'no' ? 'no' : 'yes';
   const found = exact(entry);
   if (found.length === 1) return { index: found[0], side };
   const near = titles.filter((t) => norm(t).includes(entry));
