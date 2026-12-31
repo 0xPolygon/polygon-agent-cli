@@ -1,5 +1,17 @@
 # @polygonlabs/agentconnect-ui
 
+## 0.3.0
+
+### Minor Changes
+
+- [#334](https://github.com/0xPolygon/polygon-agent-cli/pull/334) [`d12ed1c`](https://github.com/0xPolygon/polygon-agent-cli/commit/d12ed1c03fb4284b61f245b06b348fb70f628c99) Thanks [@shan8851](https://github.com/shan8851)! - Add "Sign out everywhere" to the account menu, which signs you out on every browser.
+  - Signing out now ends the session itself, not only the cookie in your browser. It can take about a minute to apply everywhere.
+  - A sign-in on the site lasts 14 days instead of 30, including for people already signed in.
+
+### Patch Changes
+
+- [#333](https://github.com/0xPolygon/polygon-agent-cli/pull/333) [`2fc6fb3`](https://github.com/0xPolygon/polygon-agent-cli/commit/2fc6fb31d805f2b5d256dcc40db2b3ce727180a9) Thanks [@shan8851](https://github.com/shan8851)! - Polymarket buys and sells now need the full outcome name. A partial name, or "yes" or "no" alone on an event with several entries, returns the choices instead of picking one, and a market's own labels are read before plain yes/no.
+
 ## 0.2.8
 
 ### Patch Changes
