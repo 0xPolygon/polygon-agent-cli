@@ -70,6 +70,28 @@ describe('AgentKey', () => {
     });
   });
 
+  it('refuses a bundle of 1 or 6 steps and saves nothing for the owner', async () => {
+    const { storage, ask } = setup();
+    await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });
+    const step = { op: 'pay_service', url: 'https://service.x402.test/data', maxUsd: 1 };
+    const bundle = (count: number) =>
+      ask({
+        op: 'propose_bundle',
+        wallet: WALLET,
+        appName: 'Claude',
+        steps: Array.from({ length: count }, () => step)
+      });
+    const before = storage.data.size;
+    for (const count of [1, 6]) {
+      expect(await bundle(count)).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+    }
+    expect(storage.data.size).toBe(before);
+    // The same step is fine at both ends of the range, so only the count was refused.
+    for (const count of [2, 5]) {
+      expect(await bundle(count)).toMatchObject({ ok: true, value: { status: 'pending' } });
+    }
+  });
+
   it('refuses requests for any other wallet', async () => {
     const { ask } = setup();
     await ask({ op: 'register', wallet: WALLET, days: 30, appName: 'Claude' });

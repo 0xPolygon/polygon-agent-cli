@@ -45,6 +45,18 @@ const call = async (
   ).result;
 
 describe('MCP server', () => {
+  it('answers only POST', async () => {
+    for (const method of ['GET', 'DELETE', 'PUT']) {
+      const res = await handleMcp(
+        new Request('https://agentconnect.test/mcp', { method }),
+        env(),
+        OWNER
+      );
+      expect(res.status).toBe(405);
+      expect(res.headers.get('Allow')).toBe('POST');
+    }
+  });
+
   it('initializes with the requested protocol version', async () => {
     const { body } = await rpc(env(), {
       jsonrpc: '2.0',
